@@ -54,8 +54,8 @@ def test_full_r2_settings_give_r2():
 def test_stub_urls_are_placeholders():
     storage = UnconfiguredStorageService()
     assert (
-        storage.url_for("event-images/h.jpg", BucketVisibility.PUBLIC)
-        == "https://r2-not-configured.invalid/public/event-images/h.jpg"
+        storage.url_for("headline-images/h.jpg", BucketVisibility.PUBLIC)
+        == "https://r2-not-configured.invalid/public/headline-images/h.jpg"
     )
     assert (
         storage.url_for("events/e1/a.jpg", BucketVisibility.PRIVATE, expires_in=300)

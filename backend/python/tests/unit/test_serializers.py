@@ -35,7 +35,7 @@ def make_event(**overrides) -> Event:
         "location": "Toronto",
         "max_attendees": 25,
         "event_status": "published",
-        "headline_image_key": "event-images/h.jpg",
+        "headline_image_key": "headline-images/h.jpg",
         "start_datetime": datetime(2026, 7, 15, 10),
         "end_datetime": datetime(2026, 7, 15, 12),
         "post_event_photo_keys": ["events/e1/a.jpg", "events/e1/b.jpg"],
@@ -46,7 +46,7 @@ def make_event(**overrides) -> Event:
 
 def test_event_headline_is_public_and_keys_are_hidden():
     body = event_read(make_event(), STORAGE).model_dump(mode="json")
-    assert body["headline_image_url"] == "https://public.test/event-images/h.jpg"
+    assert body["headline_image_url"] == "https://public.test/headline-images/h.jpg"
     assert not [field for field in body if field.endswith(("_key", "_keys"))]
 
 
@@ -68,25 +68,25 @@ def test_event_series_and_type_headlines_are_public():
         max_attendees=1,
         max_waitlist=0,
         event_status="active",
-        headline_image_key="event-images/s.jpg",
+        headline_image_key="headline-images/s.jpg",
         start_time=datetime(2026, 1, 1, 10).time(),
         end_time=datetime(2026, 1, 1, 12).time(),
         registration_type="lottery",
     )
     event_type = EventType(
         name="T",
-        headline_image_key="event-images/t.jpg",
+        headline_image_key="headline-images/t.jpg",
         description="d",
         location="l",
         max_attendees=1,
     )
     assert (
         event_series_read(series, STORAGE).headline_image_url
-        == "https://public.test/event-images/s.jpg"
+        == "https://public.test/headline-images/s.jpg"
     )
     assert (
         event_type_read(event_type, STORAGE).headline_image_url
-        == "https://public.test/event-images/t.jpg"
+        == "https://public.test/headline-images/t.jpg"
     )
 
 

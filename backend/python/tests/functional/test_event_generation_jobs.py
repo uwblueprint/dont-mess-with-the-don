@@ -38,7 +38,7 @@ def make_series(**overrides) -> EventSeries:
         "max_attendees": 20,
         "max_waitlist": 5,
         "event_status": "published",
-        "headline_image_key": "event-images/event.jpg",
+        "headline_image_key": "headline-images/event.jpg",
         "start_time": time(9),
         "end_time": time(11),
         "registration_type": EventRegistrationTypeEnum.AUTO_APPROVE,
@@ -120,7 +120,7 @@ async def test_generated_events_get_the_default_notification_body(job_session_ma
     monkeypatch.setattr(settings, "event_generation_horizon_days", 1)
     event_type = EventType(
         name="Cleanup",
-        headline_image_key="event-images/cleanup.jpg",
+        headline_image_key="headline-images/cleanup.jpg",
         description="d",
         location="Don Valley",
         max_attendees=20,

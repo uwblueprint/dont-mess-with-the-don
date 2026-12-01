@@ -42,7 +42,7 @@ async def test_job_gives_no_show_strikes(job_session_maker, monkeypatch):
             location="Toronto",
             max_attendees=10,
             event_status="published",
-            headline_image_key="event-images/cleanup.jpg",
+            headline_image_key="headline-images/cleanup.jpg",
             start_datetime=NOW - timedelta(hours=4),
             end_datetime=NOW - timedelta(hours=2),
         )

@@ -6,7 +6,7 @@ BASE = "/event-types/"
 
 VALID_PAYLOAD = {
     "name": "Poker Night",
-    "headline_image_key": "event-images/poker.png",
+    "headline_image_key": "headline-images/poker.png",
     "description": "A friendly game of poker",
     "location": "Toronto",
     "max_attendees": 8,
@@ -42,7 +42,7 @@ async def test_create_event_type_image_url_instead_of_key_returns_422(client):
 async def test_event_type_response_has_public_image_url_and_hides_key(client):
     response = await client.post(BASE, json=VALID_PAYLOAD)
     body = response.json()
-    assert body["headline_image_url"] == "https://public.test/event-images/poker.png"
+    assert body["headline_image_url"] == "https://public.test/headline-images/poker.png"
     assert "headline_image_key" not in body
 
 

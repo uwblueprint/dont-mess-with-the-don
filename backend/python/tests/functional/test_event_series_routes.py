@@ -15,7 +15,7 @@ def _test_payload(**overrides):
         "max_attendees": 10,
         "max_waitlist": 5,
         "event_status": "active",
-        "headline_image_key": "event-images/test.png",
+        "headline_image_key": "headline-images/test.png",
         "start_time": "10:00:00",
         "end_time": "12:00:00",
         "registration_type": "lottery",
