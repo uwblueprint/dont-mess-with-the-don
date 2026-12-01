@@ -13,6 +13,9 @@ from .object_key import ObjectKey, ObjectKeys
 
 CHECK_IN_TOKEN_MAX_LENGTH = 64
 
+# Most post-event photos one event can have
+MAX_PHOTOS_PER_EVENT = 100
+
 
 def generate_check_in_token() -> str:
     """Random URL-safe token (32 bytes of entropy, 43 characters)."""
@@ -31,7 +34,9 @@ class EventBase(SQLModel):
     headline_image_key: ObjectKey = Field(min_length=1)
     start_datetime: datetime
     end_datetime: datetime
-    post_event_photo_keys: ObjectKeys = Field(default_factory=list, sa_column=Column(ARRAY(String)))
+    post_event_photo_keys: ObjectKeys = Field(
+        default_factory=list, max_length=MAX_PHOTOS_PER_EVENT, sa_column=Column(ARRAY(String))
+    )
     notes: list[str] = Field(default_factory=list, sa_column=Column(ARRAY(String)))
     event_series_id: UUID | None = Field(default=None, foreign_key="event_series.id")
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
@@ -102,10 +107,17 @@ class EventUpdate(SQLModel):
     headline_image_key: ObjectKey | None = Field(default=None, min_length=1)
     start_datetime: datetime | None = Field(default=None)
     end_datetime: datetime | None = Field(default=None)
-    post_event_photo_keys: ObjectKeys | None = Field(default=None)
+    post_event_photo_keys: ObjectKeys | None = Field(default=None, max_length=MAX_PHOTOS_PER_EVENT)
     notes: list[str] | None = Field(default=None)
     notification_body: str | None = Field(default=None, sa_type=Text)
     form_json: dict | None = Field(default=None)
+
+    @field_validator("post_event_photo_keys")
+    @classmethod
+    def _null_photos_means_none(cls, value: list[str] | None) -> list[str] | None:
+        # Only runs when the field is sent. An explicit null clears the photos; storing
+        # NULL would fail the Event model's list type.
+        return [] if value is None else value
 
     @field_validator("form_json")
     @classmethod

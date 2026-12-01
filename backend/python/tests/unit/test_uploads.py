@@ -122,3 +122,19 @@ async def test_storage_failure_is_503():
     with pytest.raises(HTTPException) as exc:
         await store_upload(make_file(JPEG_BYTES), HEADLINE_IMAGE, "x", RecordingStorage(fail=True))
     assert exc.value.status_code == 503
+
+
+async def test_stores_the_upload_itself_not_a_copy():
+    class IdentityStorage(RecordingStorage):
+        async def upload_file(self, file_obj, key, visibility, content_type=None):
+            self.file_obj = file_obj
+            self.position = file_obj.tell()
+            return await super().upload_file(file_obj, key, visibility, content_type)
+
+    file = make_file(JPEG_BYTES)
+    storage = IdentityStorage()
+    result = await store_upload(file, HEADLINE_IMAGE, "headline-images", storage)
+
+    assert storage.file_obj is file.file  # no second buffer
+    assert storage.position == 0  # rewound after reading the type
+    assert storage.uploaded[result.key][0] == JPEG_BYTES

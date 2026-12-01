@@ -2,11 +2,16 @@ from datetime import datetime
 from uuid import uuid4
 
 import pytest_asyncio
+from sqlalchemy import update
+from sqlmodel import col
 
+from app import DEFAULT_MAX_BODY_SIZE
 from app.dependencies.auth import get_current_user
 from app.models.enum import BucketVisibility, UserRole
-from app.models.event import Event
+from app.models.event import MAX_PHOTOS_PER_EVENT, Event
 from app.models.user import User
+from app.routers.upload_routes import MAX_PHOTOS_PER_REQUEST
+from app.utilities.uploads import HEADLINE_IMAGE, MB, PROFILE_PIC, request_body_limit
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
@@ -227,3 +232,123 @@ async def test_profile_pic_upload_by_unrelated_user(app, client, fake_storage, f
 async def test_profile_pic_missing_user(client):
     response = await client.post("/uploads/users/999/profile-pic", files={"file": jpeg()})
     assert response.status_code == 404
+
+
+# Request body limits (checked as the body arrives, before parsing or auth)
+
+
+async def test_oversized_body_is_413_before_auth(app, client, fake_storage):
+    # Logged out: a normal upload is 401, so a 413 means the limit ran first
+    app.dependency_overrides.pop(get_current_user)
+    small = await client.post("/uploads/headline-image", files={"file": jpeg()})
+    assert small.status_code == 401
+
+    big = JPEG_BYTES + b"\x00" * request_body_limit(HEADLINE_IMAGE)
+    response = await client.post(
+        "/uploads/headline-image", files={"file": ("big.jpg", big, "image/jpeg")}
+    )
+    assert response.status_code == 413
+    assert fake_storage.uploaded == {}
+
+
+async def test_oversized_body_without_content_length_is_cut_off(app, client, fake_storage):
+    app.dependency_overrides.pop(get_current_user)
+    chunks_total = 20  # 20 MB, over the headline image route's limit
+    chunks_sent = 0
+
+    async def body():
+        nonlocal chunks_sent
+        yield (
+            b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\n'
+            b"Content-Type: image/jpeg\r\n\r\n" + JPEG_BYTES
+        )
+        for _ in range(chunks_total):
+            chunks_sent += 1
+            yield b"\x00" * MB
+        yield b"\r\n--b--\r\n"
+
+    # A generator body is sent chunked, with no Content-Length header
+    response = await client.post(
+        "/uploads/headline-image",
+        content=body(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+    assert response.status_code == 413
+    assert chunks_sent < chunks_total  # stopped reading early
+    assert fake_storage.uploaded == {}
+
+
+async def test_file_at_the_size_limit_fits_in_the_body_limit(client, fake_storage, family):
+    exact = JPEG_BYTES + b"\x00" * (PROFILE_PIC.max_bytes - len(JPEG_BYTES))
+    response = await client.post(
+        f"/uploads/users/{CHILD_ID}/profile-pic", files={"file": ("me.jpg", exact, "image/jpeg")}
+    )
+    assert response.status_code == 201
+
+
+async def test_full_photo_batch_is_allowed(client, event):
+    response = await client.post(
+        f"/uploads/events/{event.id}/photos",
+        files=[("files", jpeg(f"{i}.jpg")) for i in range(MAX_PHOTOS_PER_REQUEST)],
+    )
+    assert response.status_code == 201
+    assert len(response.json()) == MAX_PHOTOS_PER_REQUEST
+
+
+async def test_other_routes_have_the_default_body_limit(client):
+    response = await client.post(
+        "/events", json={"description": "x" * DEFAULT_MAX_BODY_SIZE, "name": "Too big"}
+    )
+    assert response.status_code == 413
+
+
+# Photos per event
+
+
+async def test_post_event_photos_over_event_limit(client, fake_storage, session, event):
+    event.post_event_photo_keys = [
+        f"events/{event.id}/photos/{i}.jpg" for i in range(MAX_PHOTOS_PER_EVENT - 1)
+    ]
+    await session.commit()
+
+    response = await client.post(
+        f"/uploads/events/{event.id}/photos", files=[("files", jpeg()), ("files", jpeg())]
+    )
+    assert response.status_code == 400
+    assert "room for 1 more" in response.json()["detail"]
+    assert fake_storage.uploaded == {}
+
+    response = await client.post(f"/uploads/events/{event.id}/photos", files=[("files", jpeg())])
+    assert response.status_code == 201
+
+
+async def test_event_update_rejects_more_than_photo_limit(client, event):
+    keys = [f"events/{event.id}/photos/{i}.jpg" for i in range(MAX_PHOTOS_PER_EVENT + 1)]
+    response = await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": keys})
+    assert response.status_code == 422
+
+
+async def test_patch_null_photo_list_clears_photos(client, session, event):
+    event.post_event_photo_keys = [f"events/{event.id}/photos/a.jpg"]
+    await session.commit()
+
+    patched = await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": None})
+    assert patched.status_code == 200
+    assert patched.json()["post_event_photo_urls"] == []
+
+
+async def test_null_photo_list_in_database_counts_as_empty(client, session, event):
+    # The column is nullable, so rows can hold NULL (e.g. from seeds or direct SQL)
+    event_id = event.id
+    await session.execute(
+        update(Event).where(col(Event.id) == event_id).values(post_event_photo_keys=None)
+    )
+    await session.commit()
+    session.expire_all()
+
+    fetched = await client.get(f"/events/{event_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["post_event_photo_urls"] == []
+
+    response = await client.post(f"/uploads/events/{event_id}/photos", files=[("files", jpeg())])
+    assert response.status_code == 201
