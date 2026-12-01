@@ -32,7 +32,7 @@ async def create_event(client, start: datetime) -> dict:
             "location": "Toronto",
             "max_attendees": 20,
             "event_status": "published",
-            "headline_image_key": "event-images/event.jpg",
+            "headline_image_key": "headline-images/event.jpg",
             "start_datetime": start.isoformat(),
             "end_datetime": (start + timedelta(hours=2)).isoformat(),
         },

@@ -42,7 +42,7 @@ async def test_event_can_switch_to_a_new_waiver_template(session):
         location="Toronto",
         max_attendees=25,
         event_status="published",
-        headline_image_key="event-images/h.jpg",
+        headline_image_key="headline-images/h.jpg",
         start_datetime=datetime(2026, 7, 15, 10),
         end_datetime=datetime(2026, 7, 15, 12),
         waiver_template_id=v1.id,

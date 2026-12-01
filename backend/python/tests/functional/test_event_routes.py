@@ -33,7 +33,7 @@ def make_event(**overrides):
         "max_attendees": 25,
         "event_status": "published",
         "event_type_id": uuid4(),
-        "headline_image_key": "event-images/headline.jpg",
+        "headline_image_key": "headline-images/headline.jpg",
         "start_datetime": datetime(2026, 7, 15, 10, 0, 0),
         "end_datetime": datetime(2026, 7, 15, 12, 0, 0),
         "created_at": datetime(2026, 6, 1, 9, 0, 0),
@@ -336,7 +336,7 @@ async def test_get_event_by_id_does_not_expose_check_in_token(client, event_serv
 
 async def test_event_response_resolves_urls_and_hides_keys(client, event_service):
     body = (await client.get(BASE)).json()[0]
-    assert body["headline_image_url"] == "https://public.test/event-images/headline.jpg"
+    assert body["headline_image_url"] == "https://public.test/headline-images/headline.jpg"
     assert body["post_event_photo_urls"] == [
         "https://private.test/events/e1/upload.jpg?expires=3600"
     ]
@@ -351,7 +351,7 @@ async def test_anonymous_event_response_omits_post_event_photos(app, client, eve
         response = await client.get(url)
         body = response.json()
         event = body[0] if isinstance(body, list) else body
-        assert event["headline_image_url"] == "https://public.test/event-images/headline.jpg"
+        assert event["headline_image_url"] == "https://public.test/headline-images/headline.jpg"
         assert event["post_event_photo_urls"] == []
 
 

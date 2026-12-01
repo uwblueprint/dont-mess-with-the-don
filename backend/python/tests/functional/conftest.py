@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta
+from typing import BinaryIO
 
 import pytest
 import pytest_asyncio
@@ -19,6 +20,7 @@ from app.models.event import Event
 from app.models.registration import Registration
 from app.models.strike import Strike
 from app.models.user import User
+from app.services.implementations.storage_service import build_object_key
 
 # Who every test is logged in as, unless it overrides get_current_user itself
 # (see test_auth_routes.py). Admins can call every route.
@@ -26,7 +28,29 @@ FAKE_ADMIN = User(id=0, email="admin@example.com", role=UserRole.ADMIN)
 
 
 class FakeStorage:
-    """Stands in for R2StorageService: deterministic URLs, no boto3 / network."""
+    """Stands in for R2StorageService: deterministic URLs, no boto3 / network.
+
+    Uploads are kept in `uploaded` (key -> (bytes, visibility, content type)) for tests to check.
+    """
+
+    def __init__(self) -> None:
+        self.uploaded: dict[str, tuple[bytes, BucketVisibility, str | None]] = {}
+
+    async def upload_file(
+        self,
+        file_obj: BinaryIO,
+        key: str,
+        visibility: BucketVisibility,
+        content_type: str | None = None,
+    ) -> str:
+        self.uploaded[key] = (file_obj.read(), visibility, content_type)
+        return key
+
+    async def delete_file(self, key: str, visibility: BucketVisibility) -> None:
+        self.uploaded.pop(key, None)
+
+    def build_key(self, prefix: str, extension: str) -> str:
+        return build_object_key(prefix, extension)
 
     def url_for(
         self, key: str, visibility: BucketVisibility, *, expires_in: int | None = None
@@ -54,8 +78,14 @@ def app():
     return create_app()
 
 
+@pytest.fixture
+def fake_storage() -> FakeStorage:
+    """The storage every request in a test uses, so tests can inspect its uploads"""
+    return FakeStorage()
+
+
 @pytest_asyncio.fixture
-async def client(app):
+async def client(app, fake_storage):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
 
     from app.models import register_models
@@ -77,7 +107,7 @@ async def client(app):
     app.dependency_overrides[get_current_user] = lambda: FAKE_ADMIN
     # Logged in by default, so signed (private) URLs are included in responses
     app.dependency_overrides[get_optional_user] = lambda: FAKE_ADMIN
-    app.dependency_overrides[get_storage_service] = lambda: FakeStorage()
+    app.dependency_overrides[get_storage_service] = lambda: fake_storage
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
@@ -128,7 +158,7 @@ def make_event(db_session):
                 "location": "Toronto",
                 "max_attendees": 10,
                 "event_status": "published",
-                "headline_image_key": "event-images/cleanup.jpg",
+                "headline_image_key": "headline-images/cleanup.jpg",
                 "start_datetime": start,
                 "end_datetime": end or start + timedelta(hours=2),
                 **fields,

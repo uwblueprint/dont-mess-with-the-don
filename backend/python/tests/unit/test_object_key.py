@@ -9,7 +9,7 @@ from app.models.object_key import ObjectKeys, validate_object_key
     [
         "a.jpg",
         "events/123/abc.jpg",
-        "event-images/beach.png",
+        "headline-images/beach.png",
         "events/1f0e/7c9b4d2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f.jpg",
         "waivers_signed/v1.2.pdf",
     ],

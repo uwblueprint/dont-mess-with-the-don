@@ -15,6 +15,10 @@ from .config import settings
 from .models import init_app as init_models
 from .routers import init_app as init_routers
 
+# Largest request body for any route without its own limit (JSON bodies are far
+# smaller). Upload routes set larger limits; see request_body_limit.
+DEFAULT_MAX_BODY_SIZE = 1024 * 1024
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
@@ -47,6 +51,8 @@ def create_app() -> FastAPI:
         description="Backend API for the DMWTD event management platform",
         version="1.0.0",
         lifespan=lifespan,
+        # Counted as the body arrives, so oversized requests are cut off before parsing
+        max_body_size=DEFAULT_MAX_BODY_SIZE,
         docs_url="/docs" if settings.is_development else None,
         redoc_url="/redoc" if settings.is_development else None,
     )

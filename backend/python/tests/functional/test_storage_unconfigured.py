@@ -49,7 +49,7 @@ async def unconfigured_storage(app, client, monkeypatch):
             location="Toronto",
             max_attendees=25,
             event_status="published",
-            headline_image_key="event-images/h.jpg",
+            headline_image_key="headline-images/h.jpg",
             start_datetime=datetime(2026, 7, 15, 10),
             end_datetime=datetime(2026, 7, 15, 12),
         )
