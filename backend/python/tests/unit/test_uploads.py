@@ -1,4 +1,6 @@
+import asyncio
 import io
+import threading
 
 import pytest
 from fastapi import HTTPException, UploadFile
@@ -8,11 +10,15 @@ from app.models.object_key import validate_object_key
 from app.services.implementations.storage_service import build_object_key
 from app.utilities.uploads import (
     HEADLINE_IMAGE,
+    JPEG,
     MB,
     PDF,
+    POST_EVENT_PHOTO,
     WAIVER_TEMPLATE,
+    CheckedUpload,
     UploadRule,
     detect_content_type,
+    store_checked_batch,
     store_upload,
 )
 
@@ -138,3 +144,96 @@ async def test_stores_the_upload_itself_not_a_copy():
     assert storage.file_obj is file.file  # no second buffer
     assert storage.position == 0  # rewound after reading the type
     assert storage.uploaded[result.key][0] == JPEG_BYTES
+
+
+class ThreadedStorage(RecordingStorage):
+    """Uploads in a worker thread like R2, and can hold the nth upload until released"""
+
+    def __init__(self, hold: int | None = None, fail_at: int | None = None) -> None:
+        super().__init__()
+        self.hold = hold
+        self.fail_at = fail_at
+        self.calls = 0
+        self.held = threading.Event()
+        self.release = threading.Event()
+        self.deleted: list[str] = []
+
+    async def upload_file(self, file_obj, key, visibility, content_type=None):
+        n = self.calls
+        self.calls += 1
+        if n == self.fail_at:
+            raise RuntimeError("R2 went away")
+
+        def work() -> None:
+            if n == self.hold:
+                self.held.set()
+                self.release.wait(5)
+            self.uploaded[key] = (file_obj.read(), visibility, content_type)
+
+        await asyncio.to_thread(work)
+        return key
+
+    async def delete_file(self, key, visibility):
+        self.deleted.append(key)
+        self.uploaded.pop(key, None)
+
+
+def photos(count: int) -> list[CheckedUpload]:
+    return [CheckedUpload(data=io.BytesIO(JPEG_BYTES), content_type=JPEG) for _ in range(count)]
+
+
+async def test_batch_stores_every_upload():
+    storage = ThreadedStorage()
+    results = await store_checked_batch(photos(3), POST_EVENT_PHOTO, "events/e/photos", storage)
+
+    assert [r.key for r in results] == list(storage.uploaded)
+    assert len(results) == 3
+
+
+async def test_batch_failure_deletes_earlier_uploads():
+    storage = ThreadedStorage(fail_at=2)
+    with pytest.raises(HTTPException) as exc:
+        await store_checked_batch(photos(3), POST_EVENT_PHOTO, "events/e/photos", storage)
+
+    assert exc.value.status_code == 503
+    assert storage.uploaded == {}
+    assert len(storage.deleted) == 2
+
+
+async def test_batch_cancelled_mid_upload_rolls_back_the_one_in_flight():
+    storage = ThreadedStorage(hold=1)
+    task = asyncio.create_task(
+        store_checked_batch(photos(3), POST_EVENT_PHOTO, "events/e/photos", storage)
+    )
+    await asyncio.to_thread(storage.held.wait, 5)
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()  # waits for the worker thread instead of abandoning it
+
+    storage.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # The held upload finished after the cancel; its key was rolled back with the first
+    assert storage.calls == 2
+    assert len(storage.deleted) == 2
+    assert storage.uploaded == {}
+
+
+async def test_batch_cancelled_twice_still_finishes_rollback():
+    storage = ThreadedStorage(hold=1)
+    task = asyncio.create_task(
+        store_checked_batch(photos(3), POST_EVENT_PHOTO, "events/e/photos", storage)
+    )
+    await asyncio.to_thread(storage.held.wait, 5)
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    storage.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert storage.uploaded == {}

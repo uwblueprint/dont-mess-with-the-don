@@ -9,6 +9,7 @@ the upload to; they are never copied. Its disk work runs in a thread pool, so a 
 upload doesn't block the event loop.
 """
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -158,3 +159,54 @@ async def store_upload(
     """Check `file` against `rule`, then store it under `prefix` (see the two steps above)"""
     upload = await check_upload(file, rule)
     return await store_checked_upload(upload, rule, prefix, storage)
+
+
+async def store_checked_batch(
+    uploads: list[CheckedUpload], rule: UploadRule, prefix: str, storage: IStorageService
+) -> list[UploadResult]:
+    """
+    Store checked uploads one by one; all or nothing.
+
+    If one fails, or the request is cancelled part way, every file already stored is
+    deleted again before the error is re-raised. A storage upload runs in a worker thread
+    that cancellation can't stop, so the one in progress is shielded: on cancellation we
+    wait for it to finish and roll it back too if it stored its file.
+    """
+    results: list[UploadResult] = []
+    for upload in uploads:
+        task = asyncio.ensure_future(store_checked_upload(upload, rule, prefix, storage))
+        try:
+            results.append(await asyncio.shield(task))
+        except asyncio.CancelledError:
+            await _settle(task)
+            if not task.cancelled() and task.exception() is None:
+                results.append(task.result())
+            await _settle(asyncio.ensure_future(_rollback(storage, rule, results)))
+            raise
+        except Exception:
+            await _rollback(storage, rule, results)
+            raise
+    return results
+
+
+async def _settle(task: asyncio.Future) -> None:
+    """Wait for `task` to finish, ignoring any further cancellation of the caller.
+
+    Only used while already handling a cancellation, which the caller re-raises after.
+    """
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            pass
+
+
+async def _rollback(
+    storage: IStorageService, rule: UploadRule, results: list[UploadResult]
+) -> None:
+    """Best effort: delete what this batch already stored"""
+    for key in (r.key for r in results):
+        try:
+            await storage.delete_file(key, rule.visibility)
+        except Exception as e:
+            logger.warning(f"Could not delete orphaned upload {key}. Reason = {e}")

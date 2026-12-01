@@ -4,7 +4,6 @@ These don't change any rows. Clients send the returned key in the matching creat
 update body (e.g. `headline_image_key`, `profile_pic_key`). Save the key, not the URL.
 """
 
-import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -25,11 +24,9 @@ from app.utilities.uploads import (
     CheckedUpload,
     check_upload,
     request_body_limit,
-    store_checked_upload,
+    store_checked_batch,
     store_upload,
 )
-
-logger = logging.getLogger(__name__)
 
 MAX_PHOTOS_PER_REQUEST = 20
 
@@ -107,15 +104,9 @@ async def upload_post_event_photos(
 
     checked: list[CheckedUpload] = [await check_upload(f, POST_EVENT_PHOTO) for f in files]
 
-    prefix = f"events/{event_id}/photos"
-    results: list[UploadResult] = []
-    for upload in checked:
-        try:
-            results.append(await store_checked_upload(upload, POST_EVENT_PHOTO, prefix, storage))
-        except BaseException:
-            await _delete_quietly(storage, [r.key for r in results])
-            raise
-    return results
+    return await store_checked_batch(
+        checked, POST_EVENT_PHOTO, f"events/{event_id}/photos", storage
+    )
 
 
 @router.post(
@@ -139,12 +130,3 @@ async def upload_profile_pic(
             detail=f"User with id {user_id} not found",
         )
     return await store_upload(file, PROFILE_PIC, f"users/{user_id}/profile-pic", storage)
-
-
-async def _delete_quietly(storage: IStorageService, keys: list[str]) -> None:
-    """Best effort: remove photos already stored when a later one in the batch fails"""
-    for key in keys:
-        try:
-            await storage.delete_file(key, POST_EVENT_PHOTO.visibility)
-        except Exception as e:
-            logger.warning(f"Could not delete orphaned upload {key}. Reason = {e}")
