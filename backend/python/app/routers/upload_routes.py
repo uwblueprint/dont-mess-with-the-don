@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.auth import ensure_can_act_for, get_current_user, require_admin
 from app.dependencies.services import get_storage_service
 from app.models import get_session
-from app.models.event import MAX_PHOTOS_PER_EVENT, Event
+from app.models.event import Event
 from app.models.upload import UploadResult
 from app.models.user import User
 from app.services.interfaces.storage_service import IStorageService
@@ -76,9 +76,12 @@ async def upload_post_event_photos(
     session: AsyncSession = Depends(get_session),
     storage: IStorageService = Depends(get_storage_service),
 ) -> list[UploadResult]:
-    """Post-event photos for one event (private), at most MAX_PHOTOS_PER_EVENT in all.
+    """Post-event photos for one event (private).
 
     Every file is checked before any is stored, so one bad file means nothing is stored.
+    This doesn't attach the photos: clients PATCH the event's `post_event_photo_keys`,
+    which is where the per-event limit (MAX_PHOTOS_PER_EVENT) is enforced. Counting here
+    would block uploading a replacement for a full event before swapping it in.
     """
     if len(files) > MAX_PHOTOS_PER_REQUEST:
         raise HTTPException(
@@ -91,17 +94,6 @@ async def upload_post_event_photos(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Event with id {event_id} not found",
         )
-    # The column is nullable; treat NULL as no photos
-    room = MAX_PHOTOS_PER_EVENT - len(event.post_event_photo_keys or [])
-    if len(files) > room:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"An event can have at most {MAX_PHOTOS_PER_EVENT} photos; "
-                f"this one has room for {max(room, 0)} more"
-            ),
-        )
-
     checked: list[CheckedUpload] = [await check_upload(f, POST_EVENT_PHOTO) for f in files]
 
     return await store_checked_batch(

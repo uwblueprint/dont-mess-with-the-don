@@ -305,21 +305,33 @@ async def test_other_routes_have_the_default_body_limit(client):
 # Photos per event
 
 
-async def test_post_event_photos_over_event_limit(client, fake_storage, session, event):
-    event.post_event_photo_keys = [
-        f"events/{event.id}/photos/{i}.jpg" for i in range(MAX_PHOTOS_PER_EVENT - 1)
-    ]
+async def test_upload_to_full_event_is_allowed_and_leaves_event_alone(client, session, event):
+    keys = [f"events/{event.id}/photos/{i}.jpg" for i in range(MAX_PHOTOS_PER_EVENT)]
+    event.post_event_photo_keys = keys
     await session.commit()
-
-    response = await client.post(
-        f"/uploads/events/{event.id}/photos", files=[("files", jpeg()), ("files", jpeg())]
-    )
-    assert response.status_code == 400
-    assert "room for 1 more" in response.json()["detail"]
-    assert fake_storage.uploaded == {}
 
     response = await client.post(f"/uploads/events/{event.id}/photos", files=[("files", jpeg())])
     assert response.status_code == 201
+
+    await session.refresh(event)
+    assert event.post_event_photo_keys == keys
+
+
+async def test_replace_photo_on_full_event(client, session, event):
+    keys = [f"events/{event.id}/photos/{i}.jpg" for i in range(MAX_PHOTOS_PER_EVENT)]
+    event.post_event_photo_keys = keys
+    await session.commit()
+
+    uploaded = await client.post(f"/uploads/events/{event.id}/photos", files=[("files", jpeg())])
+    assert uploaded.status_code == 201
+    new_key = uploaded.json()[0]["key"]
+
+    replaced = [new_key, *keys[1:]]
+    patched = await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": replaced})
+    assert patched.status_code == 200
+
+    await session.refresh(event)
+    assert event.post_event_photo_keys == replaced
 
 
 async def test_event_update_rejects_more_than_photo_limit(client, event):
