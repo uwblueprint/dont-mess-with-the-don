@@ -6,17 +6,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.models.attendance import Attendance, AttendanceCreate
+from app.services.implementations.strike_service import StrikeService
 from app.services.interfaces.attendance_service import IAttendanceService
 
 
 class AttendanceService(IAttendanceService):
     def __init__(self, logger: logging.Logger):
         self.logger = logger
+        self.strike_service = StrikeService(logger)
 
     async def create_attendance(
-        self, session: AsyncSession, attendance_data: AttendanceCreate
+        self,
+        session: AsyncSession,
+        attendance_data: AttendanceCreate,
+        created_by: int | None = None,
     ) -> Attendance:
-        """Create new attendance record"""
+        """Create new attendance record.
+
+        If it shows the person attended, any no-show strike they got for the event is
+        revoked in the same transaction, credited to created_by.
+        """
         existing = await session.execute(
             select(Attendance).where(
                 Attendance.user_id == attendance_data.user_id,
@@ -31,6 +40,19 @@ class AttendanceService(IAttendanceService):
         try:
             attendance = Attendance(**attendance_data.model_dump())
             session.add(attendance)
+            if attendance.attended_at is not None:
+                revoked = await self.strike_service.revoke_no_show_strike_for_attendance(
+                    session,
+                    attendance.user_id,
+                    attendance.event_instance_id,
+                    revoked_by=created_by,
+                )
+                if revoked is not None:
+                    self.logger.info(
+                        f"Revoked no-show strike {revoked.id}: attendance recorded for "
+                        f"user_id={attendance.user_id}, "
+                        f"event_instance_id={attendance.event_instance_id}"
+                    )
             await session.commit()
             await session.refresh(attendance)
             return attendance

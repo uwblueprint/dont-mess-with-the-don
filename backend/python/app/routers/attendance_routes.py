@@ -7,6 +7,7 @@ from app.dependencies.auth import require_admin
 from app.dependencies.services import get_attendance_service
 from app.models import get_session
 from app.models.attendance import AttendanceCreate, AttendanceRead
+from app.models.user import User
 from app.services.implementations.attendance_service import AttendanceService
 
 router = APIRouter(prefix="/attendance", tags=["attendance"], dependencies=[Depends(require_admin)])
@@ -47,12 +48,16 @@ async def get_attendance_list(
 @router.post("/", response_model=AttendanceRead, status_code=status.HTTP_201_CREATED)
 async def create_attendance(
     attendance: AttendanceCreate,
+    admin: User = Depends(require_admin),
     session: AsyncSession = Depends(get_session),
     attendance_service: AttendanceService = Depends(get_attendance_service),
 ) -> AttendanceRead:
-    """Create a new attendance record"""
+    """Create a new attendance record. If it shows the person attended, revokes their
+    no-show strike for the event."""
     try:
-        created_attendance = await attendance_service.create_attendance(session, attendance)
+        created_attendance = await attendance_service.create_attendance(
+            session, attendance, created_by=admin.id
+        )
         return AttendanceRead.model_validate(created_attendance)
     except ValueError as e:
         raise HTTPException(
