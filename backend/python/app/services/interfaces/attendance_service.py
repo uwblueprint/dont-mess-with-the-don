@@ -13,7 +13,10 @@ class IAttendanceService(ABC):
 
     @abstractmethod
     async def create_attendance(
-        self, session: AsyncSession, attendance_data: AttendanceCreate
+        self,
+        session: AsyncSession,
+        attendance_data: AttendanceCreate,
+        created_by: int | None = None,
     ) -> Attendance:
         pass
 
