@@ -83,7 +83,9 @@ async def test_stores_pdf():
 async def test_rejects_type_not_in_rule():
     storage = RecordingStorage()
     with pytest.raises(HTTPException) as exc:
-        await store_upload(make_file(PDF_BYTES, "pic.jpg"), HEADLINE_IMAGE, "headline-images", storage)
+        await store_upload(
+            make_file(PDF_BYTES, "pic.jpg"), HEADLINE_IMAGE, "headline-images", storage
+        )
     assert exc.value.status_code == 415
     assert storage.uploaded == {}
 
