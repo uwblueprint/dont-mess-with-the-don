@@ -53,7 +53,6 @@ class ConfirmationRequestStatusEnum(str, Enum):
 class EventRegistrationTypeEnum(str, Enum):
     LOTTERY = "lottery"
     AUTO_APPROVE = "auto_approve"
-    MANUAL_APPROVE = "manual_approve"
     DROPIN = "dropin"
 
 
