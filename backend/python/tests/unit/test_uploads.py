@@ -149,10 +149,13 @@ async def test_stores_the_upload_itself_not_a_copy():
 class ThreadedStorage(RecordingStorage):
     """Uploads in a worker thread like R2, and can hold the nth upload until released"""
 
-    def __init__(self, hold: int | None = None, fail_at: int | None = None) -> None:
+    def __init__(
+        self, hold: int | None = None, fail_at: int | None = None, hold_delete: bool = False
+    ) -> None:
         super().__init__()
         self.hold = hold
         self.fail_at = fail_at
+        self.hold_delete = hold_delete
         self.calls = 0
         self.held = threading.Event()
         self.release = threading.Event()
@@ -174,8 +177,14 @@ class ThreadedStorage(RecordingStorage):
         return key
 
     async def delete_file(self, key, visibility):
-        self.deleted.append(key)
-        self.uploaded.pop(key, None)
+        def work() -> None:
+            if self.hold_delete and not self.deleted:
+                self.held.set()
+                self.release.wait(5)
+            self.deleted.append(key)
+            self.uploaded.pop(key, None)
+
+        await asyncio.to_thread(work)
 
 
 def photos(count: int) -> list[CheckedUpload]:
@@ -236,4 +245,24 @@ async def test_batch_cancelled_twice_still_finishes_rollback():
     with pytest.raises(asyncio.CancelledError):
         await task
 
+    assert storage.uploaded == {}
+
+
+async def test_batch_cancelled_during_failure_rollback_still_deletes_everything():
+    storage = ThreadedStorage(fail_at=3, hold_delete=True)
+    task = asyncio.create_task(
+        store_checked_batch(photos(4), POST_EVENT_PHOTO, "events/e/photos", storage)
+    )
+    await asyncio.to_thread(storage.held.wait, 5)  # the 4th upload failed; rollback started
+
+    task.cancel()
+    await asyncio.sleep(0.05)
+    assert not task.done()  # finishes the rollback first
+
+    storage.release.set()
+    with pytest.raises(asyncio.CancelledError) as exc:
+        await task
+
+    assert isinstance(exc.value.__context__, HTTPException)  # the upload error isn't lost
+    assert len(storage.deleted) == 3
     assert storage.uploaded == {}

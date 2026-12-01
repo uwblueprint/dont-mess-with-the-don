@@ -170,7 +170,9 @@ async def store_checked_batch(
     If one fails, or the request is cancelled part way, every file already stored is
     deleted again before the error is re-raised. A storage upload runs in a worker thread
     that cancellation can't stop, so the one in progress is shielded: on cancellation we
-    wait for it to finish and roll it back too if it stored its file.
+    wait for it to finish and roll it back too if it stored its file. The rollback is
+    shielded as well, so a cancellation during it can't leave files behind; that
+    cancellation is raised once the rollback is done.
     """
     results: list[UploadResult] = []
     for upload in uploads:
@@ -184,21 +186,25 @@ async def store_checked_batch(
             await _settle(asyncio.ensure_future(_rollback(storage, rule, results)))
             raise
         except Exception:
-            await _rollback(storage, rule, results)
+            if await _settle(asyncio.ensure_future(_rollback(storage, rule, results))):
+                raise asyncio.CancelledError()  # the original error stays as its context
             raise
     return results
 
 
-async def _settle(task: asyncio.Future) -> None:
-    """Wait for `task` to finish, ignoring any further cancellation of the caller.
-
-    Only used while already handling a cancellation, which the caller re-raises after.
+async def _settle(task: asyncio.Future) -> bool:
     """
+    Wait for `task` to finish even if the caller is cancelled meanwhile.
+
+    :returns: whether the caller was cancelled while waiting; it must then re-raise
+    """
+    cancelled = False
     while not task.done():
         try:
             await asyncio.wait({task})
         except asyncio.CancelledError:
-            pass
+            cancelled = True
+    return cancelled
 
 
 async def _rollback(
