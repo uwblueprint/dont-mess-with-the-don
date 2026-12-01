@@ -20,6 +20,9 @@ from app.services.implementations.check_in_service import toronto_now
 # People with this many active strikes must confirm before each event (the 72-hour rule)
 STRIKES_REQUIRING_CONFIRMATION = 2
 
+# Revoke reason when an admin records attendance for someone who got a no-show strike
+ATTENDANCE_CORRECTED = "attendance corrected"
+
 
 class StrikeTargetNotFoundError(ValueError):
     """The user or event a manual strike refers to does not exist."""
@@ -247,6 +250,40 @@ class StrikeService:
         strike.updated_at = now
         await session.commit()
         await session.refresh(strike)
+        return strike
+
+    async def revoke_no_show_strike_for_attendance(
+        self,
+        session: AsyncSession,
+        user_id: int,
+        event_instance_id: UUID,
+        revoked_by: int | None,
+        now: datetime | None = None,
+    ) -> Strike | None:
+        """Stage revoking the no-show strike for a registration now known to have attended.
+
+        The caller commits. Returns None if there's no active no-show strike to revoke.
+        """
+        statement = (
+            select(Strike)
+            .join(Registration, col(Registration.id) == col(Strike.registration_id))
+            .where(
+                Registration.user_id == user_id,
+                Registration.event_instance_id == event_instance_id,
+                Strike.reason == StrikeReasonEnum.NO_SHOW,
+                col(Strike.revoked_at).is_(None),
+            )
+        )
+        strike = (await session.execute(statement)).scalars().first()
+        if strike is None:
+            return None
+
+        now = now or toronto_now()
+        strike.revoked_at = now
+        strike.revoked_by = revoked_by
+        strike.revoke_reason = ATTENDANCE_CORRECTED
+        strike.updated_at = now
+        session.add(strike)
         return strike
 
     async def list_for_user_and_children(
