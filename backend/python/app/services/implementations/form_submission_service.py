@@ -1,6 +1,10 @@
 import logging
+from datetime import datetime
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -13,6 +17,7 @@ from app.models.form_submission import (
     FormSubmissionUpdate,
 )
 from app.models.form_template import FormTemplate
+from app.models.registration import Registration
 from app.utilities.form_validation import validate_form_response
 
 
@@ -137,11 +142,48 @@ class FormSubmissionService:
                 raise ValueError("A response is required for this event's form")
         validate_form_response(definition, response_json)
 
+    async def _find_submission(
+        self, session: AsyncSession, user_id: int, event_id: UUID, form_id: UUID | None
+    ) -> FormSubmission | None:
+        """Get a user's submission to one form of an event, if they have made one.
+
+        form_id None means the event's registration form.
+        """
+        statement = select(FormSubmission).where(
+            FormSubmission.user_id == user_id,
+            FormSubmission.event_instance_id == event_id,
+        )
+        if form_id is None:
+            statement = statement.where(FormSubmission.form_id.is_(None))  # type: ignore[union-attr]
+        else:
+            statement = statement.where(FormSubmission.form_id == form_id)
+        result = await session.execute(statement)
+        return result.scalars().first()
+
+    async def _link_registrations(self, session: AsyncSession, submission: FormSubmission) -> None:
+        """Point the user's registration for the event at their registration form response"""
+        await session.execute(
+            update(Registration)
+            .where(
+                Registration.user_id == submission.user_id,  # type: ignore[arg-type]
+                Registration.event_instance_id == submission.event_instance_id,  # type: ignore[arg-type]
+            )
+            .values(response_id=submission.id)
+        )
+
     async def create_form_submission(
         self, session: AsyncSession, form_submission_data: FormSubmissionCreate
-    ) -> FormSubmission:
-        """Create new form submission; raises ValueError if the response does not
-        match the event's form"""
+    ) -> tuple[FormSubmission, bool]:
+        """Save a user's response to one form of an event.
+
+        A user has one submission per form per event, so submitting again
+        replaces the response on the existing submission. A submission to the
+        event's registration form is linked from the user's registration for
+        that event.
+
+        Returns the submission and whether it was newly created. Raises
+        ValueError if the response does not match the form.
+        """
         await self._validate_response(
             session,
             form_submission_data.event_instance_id,
@@ -149,13 +191,41 @@ class FormSubmissionService:
             form_submission_data.response_json,
         )
         try:
-            form_submission = FormSubmission(**form_submission_data.model_dump())
-            session.add(form_submission)
+            return await self._save_submission(session, form_submission_data)
+        except IntegrityError:
+            # A concurrent submit inserted the row first (unique index); the
+            # retry finds that row and updates it
+            return await self._save_submission(session, form_submission_data)
+
+    async def _save_submission(
+        self, session: AsyncSession, form_submission_data: FormSubmissionCreate
+    ) -> tuple[FormSubmission, bool]:
+        try:
+            form_submission = await self._find_submission(
+                session,
+                form_submission_data.user_id,
+                form_submission_data.event_instance_id,
+                form_submission_data.form_id,
+            )
+            created = form_submission is None
+            if form_submission is None:
+                form_submission = FormSubmission(**form_submission_data.model_dump())
+                session.add(form_submission)
+            else:
+                form_submission.response_json = form_submission_data.response_json
+                form_submission.updated_at = datetime.now(ZoneInfo("America/Toronto")).replace(
+                    tzinfo=None
+                )
+            await session.flush()
+
+            if form_submission.form_id is None:
+                await self._link_registrations(session, form_submission)
+
             await session.commit()
             await session.refresh(form_submission)
-            return form_submission
+            return form_submission, created
         except Exception as error:
-            self.logger.error(f"Failed to create form submission: {error!s}")
+            self.logger.error(f"Failed to save form submission: {error!s}")
             await session.rollback()
             raise error
 
@@ -167,9 +237,15 @@ class FormSubmissionService:
             form_submission = result.scalars().first()
 
             if not form_submission:
-                self.logger.error(f"Entity {form_submission} not found")
+                self.logger.error(f"FormSubmission with id {form_submission_id} not found")
                 return False
 
+            # unlink any registration that points at it
+            await session.execute(
+                update(Registration)
+                .where(Registration.response_id == form_submission_id)  # type: ignore[arg-type]
+                .values(response_id=None)
+            )
             await session.delete(form_submission)
             await session.commit()
             return True

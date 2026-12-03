@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from pydantic import field_validator
+from sqlalchemy import Index, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
@@ -23,6 +24,25 @@ class FormSubmission(FormSubmissionBase, BaseModel, table=True):
     """FormSubmission table model"""
 
     __tablename__ = "form_submissions"
+    __table_args__ = (
+        Index(
+            "uq_form_submissions_user_event_form",
+            "user_id",
+            "event_instance_id",
+            "form_id",
+            unique=True,
+            postgresql_where=text("form_id IS NOT NULL"),
+            sqlite_where=text("form_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_form_submissions_user_event_registration",
+            "user_id",
+            "event_instance_id",
+            unique=True,
+            postgresql_where=text("form_id IS NULL"),
+            sqlite_where=text("form_id IS NULL"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
 
