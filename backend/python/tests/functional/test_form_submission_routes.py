@@ -244,3 +244,104 @@ async def test_form_submission_for_event_without_form_is_not_checked(client):
     )
 
     assert response.status_code == 201
+
+
+# --- One submission per user per form per event, linked from the registration ---
+
+FEEDBACK_FORM = {
+    "formId": "frm_feedback",
+    "version": 1,
+    "title": "Feedback",
+    "questions": [{"id": "q_comments", "type": "paragraph", "label": "Comments"}],
+}
+
+
+def make_feedback(comments: str) -> dict:
+    return {"formId": "frm_feedback", "formVersion": 1, "answers": {"q_comments": comments}}
+
+
+async def register(client, email: str, event_id: str) -> tuple[int, int]:
+    """Create a user registered for the event; returns (user id, registration id)"""
+    user_response = await client.post("/users/", json={"email": email})
+    assert user_response.status_code == 201
+    user_id = user_response.json()["id"]
+    registration = await client.post(
+        "/registrations/", json={"user_id": user_id, "event_instance_id": event_id}
+    )
+    assert registration.status_code == 201
+    return user_id, registration.json()["id"]
+
+
+async def submit(client, user_id: int, event_id: str, response_json: dict, form_id=None):
+    payload = {"user_id": user_id, "event_instance_id": event_id, "response_json": response_json}
+    if form_id is not None:
+        payload["form_id"] = form_id
+    return await client.post(BASE, json=payload)
+
+
+async def test_submitting_twice_updates_the_one_submission(client):
+    event_id = await create_event_with_form(client, "Submit Twice")
+    user_id, _ = await register(client, "twice@example.com", event_id)
+
+    first = await submit(client, user_id, event_id, make_response("opt_m"))
+    second = await submit(client, user_id, event_id, make_response("opt_l"))
+    stored = await client.get(BASE, params={"user_id": user_id, "event_instance_id": event_id})
+
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert second.json()["id"] == first.json()["id"]
+    assert [row["id"] for row in stored.json()] == [first.json()["id"]]
+    assert stored.json()[0]["response_json"]["answers"] == {"q_tshirt_size": "opt_l"}
+
+
+async def test_feedback_and_registration_submissions_coexist(client):
+    event_id = await create_event_with_form(client, "Coexist")
+    user_id, _ = await register(client, "coexist@example.com", event_id)
+    form = await client.post("/forms/", json={"form_json": FEEDBACK_FORM})
+    form_id = form.json()["id"]
+
+    registration = await submit(client, user_id, event_id, make_response("opt_m"))
+    feedback = await submit(client, user_id, event_id, make_feedback("Fun"), form_id)
+    feedback_again = await submit(client, user_id, event_id, make_feedback("Great"), form_id)
+    stored = await client.get(BASE, params={"user_id": user_id, "event_instance_id": event_id})
+
+    assert registration.status_code == 201
+    assert feedback.status_code == 201
+    assert feedback_again.status_code == 200
+    assert feedback_again.json()["id"] == feedback.json()["id"]
+    by_form = {row["form_id"]: row["response_json"]["answers"] for row in stored.json()}
+    assert by_form == {None: {"q_tshirt_size": "opt_m"}, form_id: {"q_comments": "Great"}}
+
+
+async def test_registration_form_submission_is_linked_from_registration(client):
+    event_id = await create_event_with_form(client, "Linked")
+    user_id, registration_id = await register(client, "linked@example.com", event_id)
+    _, other_registration_id = await register(client, "other@example.com", event_id)
+    form = await client.post("/forms/", json={"form_json": FEEDBACK_FORM})
+
+    # Feedback answers a different form, so it is not the registration's response
+    await submit(client, user_id, event_id, make_feedback("Fun"), form.json()["id"])
+    unlinked = await client.get(f"/registrations/{registration_id}")
+    submission = await submit(client, user_id, event_id, make_response("opt_m"))
+    linked = await client.get(f"/registrations/{registration_id}")
+    other = await client.get(f"/registrations/{other_registration_id}")
+
+    assert unlinked.json()["response_id"] is None
+    assert linked.json()["response_id"] == submission.json()["id"]
+    assert other.json()["response_id"] is None
+
+
+async def test_deleting_submission_clears_registration_link(client):
+    event_id = await create_event_with_form(client, "Unlinked")
+    user_id, registration_id = await register(client, "unlinked@example.com", event_id)
+    submission = await submit(client, user_id, event_id, make_response("opt_m"))
+    assert (await client.get(f"/registrations/{registration_id}")).json()["response_id"] == (
+        submission.json()["id"]
+    )
+
+    deleted = await client.delete(f"{BASE}{submission.json()['id']}")
+    registration = await client.get(f"/registrations/{registration_id}")
+
+    assert deleted.status_code == 204
+    assert registration.status_code == 200
+    assert registration.json()["response_id"] is None

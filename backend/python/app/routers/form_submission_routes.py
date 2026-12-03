@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import ensure_can_act_for, get_current_user, require_admin
@@ -69,20 +69,32 @@ async def get_form_submission(
         ) from error
 
 
-@router.post("/", response_model=FormSubmissionRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/",
+    response_model=FormSubmissionRead,
+    status_code=status.HTTP_201_CREATED,
+    responses={status.HTTP_200_OK: {"description": "Existing submission updated"}},
+)
 async def create_form_submission(
     form_submission: FormSubmissionCreate,
+    response: Response,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     form_submission_service: FormSubmissionService = Depends(get_form_submission_service),
 ) -> FormSubmissionRead:
-    """Create a new form submission for yourself or your child (admins: for anyone)"""
+    """Submit a form for yourself or your child (admins: for anyone).
+
+    A user has one submission per form per event: submitting again updates it
+    (200) instead of creating another (201).
+    """
     await ensure_can_act_for(session, current_user, form_submission.user_id)
     try:
-        created_form_submission = await form_submission_service.create_form_submission(
+        saved, created = await form_submission_service.create_form_submission(
             session, form_submission
         )
-        return FormSubmissionRead.model_validate(created_form_submission)
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return FormSubmissionRead.model_validate(saved)
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
