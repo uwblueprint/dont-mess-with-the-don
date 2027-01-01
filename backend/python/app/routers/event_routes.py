@@ -8,19 +8,29 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.dependencies.auth import get_optional_user, require_admin
+from app.dependencies.auth import (
+    ensure_can_act_for,
+    get_current_user,
+    get_optional_user,
+    require_admin,
+)
 from app.dependencies.services import (
     get_event_service,
     get_form_submission_service,
     get_storage_service,
+    get_waiver_service,
 )
 from app.models import get_session
 from app.models.event import EventCheckInLink, EventCreate, EventRead, EventUpdate
 from app.models.form_submission import FormSubmissionRead
 from app.models.user import User
+from app.models.waiver_signed import EventWaiverRead
+from app.models.waiver_template import WaiverTemplate
 from app.serializers.event import event_read
+from app.serializers.waiver_template import waiver_template_read
 from app.services.implementations.event_service import EventService, RegistrationTypeLockedError
 from app.services.implementations.form_submission_service import FormSubmissionService
+from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities.photo_access import get_event_ids_with_visible_photos
 from app.utilities.registration_window import RegistrationWindowError
@@ -168,6 +178,38 @@ async def get_event_check_in_link(
         )
     query = urlencode({"event": str(event.id), "token": event.check_in_token})
     return EventCheckInLink(url=f"{settings.frontend_url.rstrip('/')}/check-in?{query}")
+
+
+@router.get("/{event_id}/waiver", response_model=EventWaiverRead)
+async def get_event_waiver(
+    event_id: UUID,
+    user_id: int | None = None,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    event_service: EventService = Depends(get_event_service),
+    waiver_service: WaiverService = Depends(get_waiver_service),
+    storage: IStorageService = Depends(get_storage_service),
+) -> EventWaiverRead:
+    """The event's waiver, and whether you (or `user_id`) have to accept it to sign up"""
+    if user_id is None:
+        assert current_user.id is not None
+        user_id = current_user.id
+    await ensure_can_act_for(session, current_user, user_id)
+    event = await event_service.get_event(session, event_id)
+    if not event:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail=f"Event with id {event_id} not found",
+        )
+    if event.waiver_template_id is None:
+        return EventWaiverRead(needs_acceptance=False, waiver_template_id=None, document_url=None)
+    template = await session.get_one(WaiverTemplate, event.waiver_template_id)
+    not_covered = await waiver_service.people_not_covered(session, event, [user_id])
+    return EventWaiverRead(
+        needs_acceptance=user_id in not_covered,
+        waiver_template_id=template.id,
+        document_url=waiver_template_read(template, storage).document_url,
+    )
 
 
 @router.patch("/{event_id}", response_model=EventRead, dependencies=[Depends(require_admin)])

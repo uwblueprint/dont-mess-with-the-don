@@ -58,6 +58,8 @@ class RegistrationCreate(SQLModel):
 
     event_instance_id: UUID
     user_ids: list[int] = Field(min_length=1)
+    # The waiver that was shown and ticked. One tick accepts it for everyone in the sign-up
+    accepted_waiver_template_id: UUID | None = None
 
 
 class RegistrationRead(RegistrationBase):

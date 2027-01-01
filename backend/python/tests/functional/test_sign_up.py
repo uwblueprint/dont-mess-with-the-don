@@ -67,6 +67,7 @@ def sign_up(db_session):
             db_session,
             RegistrationCreate(event_instance_id=event_id, user_ids=user_ids),
             by_admin=by_admin,
+            signed_by=user_ids[0],
             now=now,
         )
 
