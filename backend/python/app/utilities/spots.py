@@ -80,7 +80,7 @@ async def get_spot_counts(session: AsyncSession, event_ids: list[UUID]) -> dict[
     return counts
 
 
-def _is_undrawn_lottery(event: Event) -> bool:
+def is_undrawn_lottery(event: Event) -> bool:
     return (
         event.registration_type == EventRegistrationTypeEnum.LOTTERY
         and event.lottery_drawn_at is None
@@ -93,7 +93,7 @@ def place_for(event: Event, counts: SpotCounts, size: int) -> RegistrationStatus
     A group is accepted only if all of it fits and nobody already waiting would fit.
     Everyone waits until a lottery is drawn, with no cap.
     """
-    if _is_undrawn_lottery(event):
+    if is_undrawn_lottery(event):
         return RegistrationStatusEnum.WAITLIST
     free = event.max_attendees - counts.accepted
     someone_waiting_fits = (
@@ -115,7 +115,7 @@ def registration_state(event: Event, counts: SpotCounts, now: datetime) -> Regis
         return RegistrationStateEnum.CLOSED
     if event.registration_opens_at is not None and now < event.registration_opens_at:
         return RegistrationStateEnum.NOT_OPEN
-    if _is_undrawn_lottery(event):
+    if is_undrawn_lottery(event):
         return RegistrationStateEnum.OPEN
     place = place_for(event, counts, 1)
     if place is None:

@@ -14,6 +14,7 @@ from app.services.implementations.form_submission_service import FormSubmissionS
 from app.services.implementations.form_template_service import FormTemplateService
 from app.services.implementations.logging_email_service import LoggingEmailService
 from app.services.implementations.registration_service import RegistrationService
+from app.services.implementations.roster_service import RosterService
 from app.services.implementations.scheduler_service import SchedulerService
 from app.services.implementations.simple_entity_service import SimpleEntityService
 from app.services.implementations.storage_service import R2StorageService
@@ -105,6 +106,13 @@ def get_strike_service() -> StrikeService:
     """Get strike service instance"""
     logger = get_logger()
     return StrikeService(logger)
+
+
+@lru_cache
+def get_roster_service() -> RosterService:
+    """Get roster service instance"""
+    logger = get_logger()
+    return RosterService(logger)
 
 
 @lru_cache

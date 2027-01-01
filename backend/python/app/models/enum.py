@@ -43,6 +43,15 @@ class RegistrationStatusEnum(str, Enum):
     WAITLIST = "waitlist"
 
 
+class ShownStatusEnum(str, Enum):
+    PENDING = "pending"
+    WAITLISTED = "waitlisted"
+    NEEDS_CONFIRMATION = "needs_confirmation"
+    CONFIRMED = "confirmed"
+    ACCEPTED = "accepted"
+    CANCELLED = "cancelled"
+
+
 class RegistrationStateEnum(str, Enum):
     NOT_OPEN = "not_open"
     OPEN = "open"
