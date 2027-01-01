@@ -34,6 +34,11 @@ async def get_waiver_signed_url(
             detail=f"Signed waiver with id {waiver_signed_id} not found",
         )
     await ensure_can_act_for(session, current_user, waiver.user_id)
+    if waiver.document_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This waiver was accepted with a checkbox, so there is no file",
+        )
     return WaiverSignedUrl(
         url=storage.url_for(
             waiver.document_key,

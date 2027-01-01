@@ -20,6 +20,7 @@ from app.services.implementations.storage_service import R2StorageService
 from app.services.implementations.strike_service import StrikeService
 from app.services.implementations.unconfigured_storage_service import UnconfiguredStorageService
 from app.services.implementations.user_service import UserService
+from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.email_service import IEmailService
 from app.services.interfaces.storage_service import IStorageService
 
@@ -119,6 +120,12 @@ def get_event_type_service() -> EventTypeService:
     """Get event type service instance"""
     logger = get_logger()
     return EventTypeService(logger)
+
+
+@lru_cache
+def get_waiver_service() -> WaiverService:
+    """Get waiver service instance"""
+    return WaiverService()
 
 
 R2_REQUIRED_SETTINGS = (

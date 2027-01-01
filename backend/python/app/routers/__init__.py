@@ -17,6 +17,7 @@ from . import (
     upload_routes,
     user_routes,
     waiver_signed_routes,
+    waiver_template_routes,
 )
 
 
@@ -37,4 +38,5 @@ def init_app(app: FastAPI) -> None:
     app.include_router(event_series_routes.router)
     app.include_router(event_type_routes.router)
     app.include_router(waiver_signed_routes.router)
+    app.include_router(waiver_template_routes.router)
     app.include_router(upload_routes.router)

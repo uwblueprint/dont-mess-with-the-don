@@ -79,11 +79,15 @@ async def create_registrations(
     registration_service: RegistrationService = Depends(get_registration_service),
 ) -> list[RegistrationRead]:
     """Sign up yourself and/or your children (admins: any one family), all or nobody"""
+    assert current_user.id is not None
     for user_id in registration.user_ids:
         await ensure_can_act_for(session, current_user, user_id)
     try:
         registrations = await registration_service.create_registrations(
-            session, registration, by_admin=current_user.role == UserRole.ADMIN
+            session,
+            registration,
+            by_admin=current_user.role == UserRole.ADMIN,
+            signed_by=current_user.id,
         )
         return [RegistrationRead.model_validate(reg) for reg in registrations]
     except (EventNotFoundError, UserNotFoundError) as e:

@@ -20,7 +20,8 @@ class WaiverSignedBase(SQLModel):
     signed_by_user_id: int = Field(foreign_key="users.id", ondelete="RESTRICT")
     event_id: UUID = Field(foreign_key="events.id", ondelete="RESTRICT", index=True)
     waiver_template_id: UUID = Field(foreign_key="waiver_template.id", ondelete="RESTRICT")
-    document_key: ObjectKey = Field(min_length=1)
+    # None when the waiver was accepted with the checkbox at sign-up, so there is no file
+    document_key: ObjectKey | None = Field(default=None, min_length=1)
     signed_at: datetime = Field(
         default_factory=lambda: datetime.now(ZoneInfo("America/Toronto")).replace(tzinfo=None),
     )
@@ -53,3 +54,11 @@ class WaiverSignedUrl(SQLModel):
 
     url: str
     expires_in: int
+
+
+class EventWaiverRead(SQLModel):
+    """An event's waiver, and whether one person still has to accept it"""
+
+    needs_acceptance: bool
+    waiver_template_id: UUID | None
+    document_url: str | None

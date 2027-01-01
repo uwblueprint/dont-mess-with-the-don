@@ -34,6 +34,7 @@ class IRegistrationService(ABC):
         data: RegistrationCreate,
         *,
         by_admin: bool,
+        signed_by: int,
         now: datetime | None = None,
     ) -> list[Registration]:
         pass

@@ -21,6 +21,7 @@ from app.models.user import User
 from app.services.implementations.check_in_service import EventNotFoundError, toronto_now
 from app.services.implementations.confirmation_request_service import ConfirmationRequestService
 from app.services.implementations.strike_service import StrikeService
+from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.registration_service import IRegistrationService
 from app.utilities.spots import get_spot_counts, lock_event, place_for
 
@@ -40,6 +41,7 @@ class RegistrationService(IRegistrationService):
         self.logger = logger
         self.confirmation_request_service = ConfirmationRequestService(logger)
         self.strike_service = StrikeService(logger)
+        self.waiver_service = WaiverService()
 
     async def get_registrations(
         self,
@@ -80,12 +82,14 @@ class RegistrationService(IRegistrationService):
         data: RegistrationCreate,
         *,
         by_admin: bool,
+        signed_by: int,
         now: datetime | None = None,
     ) -> list[Registration]:
         """Sign up one person or one family: all accepted, all waitlisted, or all refused.
 
         The caller must already have checked that the current user may act for everyone.
-        Admins skip the registration window and the sign-up mode.
+        Admins skip the registration window, the sign-up mode and the waiver. `signed_by` is
+        who accepted it.
         """
         now = now or toronto_now()
         user_ids = list(dict.fromkeys(data.user_ids))
@@ -101,6 +105,17 @@ class RegistrationService(IRegistrationService):
             status = place_for(event, counts, len(people))
             if status is None:
                 raise SignUpRefusedError("This event is full")
+            accepted_waiver_id = data.accepted_waiver_template_id
+            if accepted_waiver_id and event.waiver_template_id not in (None, accepted_waiver_id):
+                raise SignUpRefusedError(
+                    "This event's waiver has changed. Please read the new one and accept it"
+                )
+            if accepted_waiver_id:
+                await self.waiver_service.add_acceptances(session, event, user_ids, signed_by, now)
+            elif not by_admin and await self.waiver_service.people_not_covered(
+                session, event, user_ids
+            ):
+                raise SignUpRefusedError("You need to accept the waiver for this event")
 
             response_ids = await self._get_response_ids(session, event.id, user_ids)
             group_id = uuid4()
