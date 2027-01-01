@@ -5,18 +5,21 @@ Each upload route picks an `UploadRule` (allowed types, size limit, bucket) and 
 Content-Type header and filename are never trusted, and keys are UUID-based.
 
 Files are checked and stored straight from the temporary file Starlette already saved
-the upload to; they are never copied. Its disk work runs in a thread pool, so a large
-upload doesn't block the event loop.
+the upload to; they are never copied. Images are first saved again in that same file, to
+remove their metadata. All of this work runs in other threads, so a large upload doesn't
+block the event loop.
 """
 
 import asyncio
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import BinaryIO
 
 from fastapi import HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
+from PIL import Image, ImageOps
 
 from app.models.enum import BucketVisibility
 from app.models.object_key import validate_object_key
@@ -34,7 +37,15 @@ PDF = "application/pdf"
 
 EXTENSIONS = {JPEG: "jpg", PNG: "png", WEBP: "webp", PDF: "pdf"}
 
-IMAGE_TYPES = frozenset({JPEG, PNG, WEBP})
+IMAGE_FORMATS = {JPEG: "JPEG", PNG: "PNG", WEBP: "WEBP"}  # Pillow's names
+IMAGE_TYPES = frozenset(IMAGE_FORMATS)
+
+# Fits a 48-megapixel phone photo. A small file can unpack into a gigantic image
+MAX_IMAGE_PIXELS = 50_000_000
+IMAGE_QUALITY = 90
+# Saving a 48-megapixel photo again takes about 400 MB, and the thread that did it can hold
+# on to that memory. So images get their own two threads instead of the shared pool
+_image_threads = ThreadPoolExecutor(max_workers=2)
 
 # Bytes needed to recognise every supported type (WebP: "RIFF" + size + "WEBP")
 SIGNATURE_LENGTH = 12
@@ -98,6 +109,13 @@ def _file_size(data: BinaryIO) -> int:
     return data.tell()
 
 
+def _too_large(rule: UploadRule) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        detail=f"File must be at most {rule.max_bytes // MB} MB",
+    )
+
+
 async def check_upload(file: UploadFile, rule: UploadRule) -> CheckedUpload:
     """
     Check `file` against `rule` without copying it
@@ -112,10 +130,7 @@ async def check_upload(file: UploadFile, rule: UploadRule) -> CheckedUpload:
     if size == 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File is empty")
     if size > rule.max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail=f"File must be at most {rule.max_bytes // MB} MB",
-        )
+        raise _too_large(rule)
 
     await file.seek(0)
     content_type = detect_content_type(await file.read(SIGNATURE_LENGTH))
@@ -129,6 +144,60 @@ async def check_upload(file: UploadFile, rule: UploadRule) -> CheckedUpload:
     # Rewind so the upload to R2 sends the whole file
     await file.seek(0)
     return CheckedUpload(data=file.file, content_type=content_type)
+
+
+def _save_without_metadata(data: BinaryIO, image_format: str) -> None:
+    """Replace the image in `data` with an upright copy that keeps only its color profile"""
+    try:
+        image = Image.open(data, formats=[image_format])
+        try:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError("Too many pixels")
+            ImageOps.exif_transpose(image, in_place=True)  # also decodes the whole image
+
+            data.seek(0)
+            data.truncate()
+            image.save(
+                data,
+                image_format,
+                quality=IMAGE_QUALITY,
+                icc_profile=image.info.get("icc_profile"),
+                comment=b"",  # Pillow copies a JPEG's comment unless told otherwise
+            )
+        finally:
+            # Free the pixels now, not at some later garbage collection. Plain
+            # image.close() would also close `data` for some formats
+            Image.Image.close(image)
+    except Exception as e:  # Pillow raises many types for broken files, some only on save
+        logger.warning(f"Rejected an image that couldn't be saved again. Reason = {e!r}")
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Image is damaged or over {MAX_IMAGE_PIXELS // 1_000_000} megapixels",
+        ) from e
+
+
+async def remove_metadata(upload: CheckedUpload, rule: UploadRule) -> None:
+    """
+    Remove an image's metadata (such as where a photo was taken), in place. PDFs are left alone
+
+    :raises HTTPException: 415 if the image can't be read or has too many pixels, 413 if it
+        is over the size limit once saved again
+    """
+    if upload.content_type not in IMAGE_TYPES:
+        return
+    work = asyncio.get_running_loop().run_in_executor(
+        _image_threads,
+        _save_without_metadata,
+        upload.data,
+        IMAGE_FORMATS[upload.content_type],
+    )
+    # A cancelled request must wait: the thread is still writing to its file
+    if await _settle(work):
+        raise asyncio.CancelledError()
+    work.result()
+    if await run_in_threadpool(_file_size, upload.data) > rule.max_bytes:
+        raise _too_large(rule)
+    await run_in_threadpool(upload.data.seek, 0)
 
 
 async def store_checked_upload(
@@ -156,8 +225,9 @@ async def store_checked_upload(
 async def store_upload(
     file: UploadFile, rule: UploadRule, prefix: str, storage: IStorageService
 ) -> UploadResult:
-    """Check `file` against `rule`, then store it under `prefix` (see the two steps above)"""
+    """Check `file` against `rule`, then store it under `prefix` (see the steps above)"""
     upload = await check_upload(file, rule)
+    await remove_metadata(upload, rule)
     return await store_checked_upload(upload, rule, prefix, storage)
 
 

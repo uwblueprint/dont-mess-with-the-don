@@ -1,7 +1,9 @@
+import io
 from datetime import datetime
 from uuid import uuid4
 
 import pytest_asyncio
+from PIL import Image
 from sqlalchemy import update
 from sqlmodel import col
 
@@ -13,8 +15,15 @@ from app.models.user import User
 from app.routers.upload_routes import MAX_PHOTOS_PER_REQUEST
 from app.utilities.uploads import HEADLINE_IMAGE, MB, PROFILE_PIC, request_body_limit
 
-JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 100
-PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+
+def image_bytes(image_format: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (16, 8), "white").save(buffer, image_format)
+    return buffer.getvalue()
+
+
+JPEG_BYTES = image_bytes("JPEG")
+PNG_BYTES = image_bytes("PNG")
 PDF_BYTES = b"%PDF-1.7\n" + b"\x00" * 100
 
 GUARDIAN_ID = 20
@@ -79,7 +88,11 @@ async def test_headline_image_upload(client, fake_storage):
     assert body["key"].startswith("headline-images/")
     assert body["key"].endswith(".jpg")
     assert body["url"] == f"https://public.test/{body['key']}"
-    assert fake_storage.uploaded[body["key"]] == (JPEG_BYTES, BucketVisibility.PUBLIC, "image/jpeg")
+    data, *stored_as = fake_storage.uploaded[body["key"]]
+    assert stored_as == [BucketVisibility.PUBLIC, "image/jpeg"]
+    stored, sent = Image.open(io.BytesIO(data)), Image.open(io.BytesIO(JPEG_BYTES))
+    assert (stored.format, stored.size) == ("JPEG", (16, 8))
+    assert stored.tobytes() == sent.tobytes()
 
 
 async def test_headline_image_key_works_in_event_create(client):
@@ -171,6 +184,15 @@ async def test_post_event_photos_bad_file_stores_nothing(client, fake_storage, e
     response = await client.post(
         f"/uploads/events/{event.id}/photos",
         files=[("files", jpeg("a.jpg")), ("files", ("b.jpg", PDF_BYTES, "image/jpeg"))],
+    )
+    assert response.status_code == 415
+    assert fake_storage.uploaded == {}
+
+
+async def test_post_event_photos_unreadable_file_stores_nothing(client, fake_storage, event):
+    response = await client.post(
+        f"/uploads/events/{event.id}/photos",
+        files=[("files", jpeg("a.jpg")), ("files", ("b.jpg", JPEG_BYTES[:-20], "image/jpeg"))],
     )
     assert response.status_code == 415
     assert fake_storage.uploaded == {}
