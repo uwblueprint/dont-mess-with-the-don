@@ -9,6 +9,7 @@ from . import (
     event_routes,
     event_series_routes,
     event_type_routes,
+    feedback_form_routes,
     form_submission_routes,
     form_template_routes,
     registration_routes,
@@ -26,6 +27,7 @@ def init_app(app: FastAPI) -> None:
     app.include_router(entity_routes.router)
     app.include_router(form_submission_routes.router)
     app.include_router(form_template_routes.router)
+    app.include_router(feedback_form_routes.router)
     app.include_router(event_routes.router)
     app.include_router(check_in_routes.router)
     app.include_router(registration_routes.router)

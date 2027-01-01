@@ -3,9 +3,14 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
-from app.models.form_template import FormTemplate, FormTemplateCreate, FormTemplateUpdate
+from app.models.form_template import (
+    FeedbackFormUpdate,
+    FormTemplate,
+    FormTemplateCreate,
+    FormTemplateUpdate,
+)
 
 
 class FormTemplateService:
@@ -88,3 +93,18 @@ class FormTemplateService:
             self.logger.error(f"Failed to delete form template: {error!s}")
             await session.rollback()
             raise error
+
+    async def get_feedback_form(self, session: AsyncSession) -> FormTemplate | None:
+        """Get the feedback form every event uses: the newest form"""
+        result = await session.execute(
+            select(FormTemplate).order_by(col(FormTemplate.created_at).desc()).limit(1)
+        )
+        return result.scalars().first()
+
+    async def save_feedback_form(
+        self, session: AsyncSession, data: FeedbackFormUpdate
+    ) -> FormTemplate:
+        """Save the feedback form as a new row, so old answers keep the questions they answered"""
+        current = await self.get_feedback_form(session)
+        version = current.form_json["version"] + 1 if current else 1
+        return await self.create_form_template(session, data.to_form(version))
