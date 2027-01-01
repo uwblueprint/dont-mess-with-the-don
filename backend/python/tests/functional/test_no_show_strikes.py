@@ -136,6 +136,13 @@ async def test_no_strike_when_the_event_was_cancelled(db_session, service, regis
     assert await service.issue_no_show_strikes(db_session, now=NOW) == 0
 
 
+async def test_no_strike_at_a_drop_in(db_session, service, registration_for_event):
+    await registration_for_event(registration_type="dropin")
+    await db_session.commit()
+
+    assert await service.issue_no_show_strikes(db_session, now=NOW) == 0
+
+
 async def test_no_strike_for_events_that_ended_before_the_cutoff(
     db_session, service, make_user, make_event, make_registration
 ):

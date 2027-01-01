@@ -48,7 +48,8 @@ class CheckInPersonRead(SQLModel):
     first_name: str | None
     last_name: str | None
     is_self: bool
-    registration_status: CheckInRegistrationStatus
+    # None for drop-in events, which have no registration
+    registration_status: CheckInRegistrationStatus | None
     checked_in: bool
 
 

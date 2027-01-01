@@ -13,6 +13,7 @@ from app.models.check_in import (
     CheckInStatusRead,
     CheckInWindowState,
 )
+from app.models.enum import EventRegistrationTypeEnum
 from app.models.event import Event
 from app.models.user import User
 from app.services.implementations.check_in_service import (
@@ -83,8 +84,12 @@ async def check_in(
     for user_id in user_ids:
         await ensure_can_act_for(session, current_user, user_id)
 
+    # Read before the loop: a rollback when two scans collide expires `event`
+    drop_in = event.registration_type == EventRegistrationTypeEnum.DROPIN
     results = []
     for user_id in user_ids:
-        result = await check_in_service.check_in_person(session, event.id, user_id, now)
+        result = await check_in_service.check_in_person(
+            session, event_id, user_id, now, drop_in=drop_in
+        )
         results.append(CheckInPersonResult(user_id=user_id, result=result))
     return CheckInResponse(results=results)

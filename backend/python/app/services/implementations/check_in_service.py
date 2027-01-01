@@ -19,7 +19,7 @@ from app.models.check_in import (
     CheckInWindow,
     CheckInWindowState,
 )
-from app.models.enum import RegistrationStatusEnum
+from app.models.enum import EventRegistrationTypeEnum, RegistrationStatusEnum
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.user import User
@@ -117,6 +117,7 @@ class CheckInService:
         children_result = await session.execute(
             select(User).where(User.guardian_id == caller.id).order_by(col(User.id))
         )
+        drop_in = event.registration_type == EventRegistrationTypeEnum.DROPIN
         people = []
         for person in [caller, *children_result.scalars().all()]:
             if person.id is None:  # only unsaved users lack an id
@@ -128,9 +129,9 @@ class CheckInService:
                     first_name=person.first_name,
                     last_name=person.last_name,
                     is_self=person.id == caller.id,
-                    registration_status=await self.get_registration_status(
-                        session, person.id, event.id
-                    ),
+                    registration_status=None
+                    if drop_in
+                    else await self.get_registration_status(session, person.id, event.id),
                     checked_in=attendance is not None and attendance.attended_at is not None,
                 )
             )
@@ -141,16 +142,23 @@ class CheckInService:
         )
 
     async def check_in_person(
-        self, session: AsyncSession, event_id: UUID, user_id: int, now: datetime
+        self,
+        session: AsyncSession,
+        event_id: UUID,
+        user_id: int,
+        now: datetime,
+        *,
+        drop_in: bool = False,
     ) -> CheckInResult:
         """Check one person in, committing on its own so one failure doesn't undo the others.
 
         The caller must already have checked the token, the window, and that the
-        current user may act for user_id.
+        current user may act for user_id. Drop-in events don't need a registration.
         """
-        registration_status = await self.get_registration_status(session, user_id, event_id)
-        if registration_status != CheckInRegistrationStatus.ACCEPTED:
-            return _RESULT_WHEN_NOT_ACCEPTED[registration_status]
+        if not drop_in:
+            registration_status = await self.get_registration_status(session, user_id, event_id)
+            if registration_status != CheckInRegistrationStatus.ACCEPTED:
+                return _RESULT_WHEN_NOT_ACCEPTED[registration_status]
 
         attendance = await self.get_attendance(session, user_id, event_id)
         if attendance is not None and attendance.attended_at is not None:

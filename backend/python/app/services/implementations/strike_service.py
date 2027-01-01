@@ -10,7 +10,7 @@ from sqlmodel import col, select
 
 from app.config import settings
 from app.models.attendance import Attendance
-from app.models.enum import RegistrationStatusEnum, StrikeReasonEnum
+from app.models.enum import EventRegistrationTypeEnum, RegistrationStatusEnum, StrikeReasonEnum
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.strike import Strike, StrikeCreate
@@ -174,6 +174,7 @@ class StrikeService:
             .where(
                 Registration.status == RegistrationStatusEnum.ACCEPTED,
                 Event.event_status != "cancelled",
+                Event.registration_type != EventRegistrationTypeEnum.DROPIN,
                 col(Event.end_datetime) <= ended_by,
                 col(Event.end_datetime) >= cutoff,
                 ~checked_in,
