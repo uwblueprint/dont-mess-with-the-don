@@ -13,6 +13,7 @@ from app.services.implementations.event_type_service import EventTypeService
 from app.services.implementations.form_submission_service import FormSubmissionService
 from app.services.implementations.form_template_service import FormTemplateService
 from app.services.implementations.logging_email_service import LoggingEmailService
+from app.services.implementations.my_events_service import MyEventsService
 from app.services.implementations.registration_service import RegistrationService
 from app.services.implementations.roster_service import RosterService
 from app.services.implementations.scheduler_service import SchedulerService
@@ -113,6 +114,13 @@ def get_roster_service() -> RosterService:
     """Get roster service instance"""
     logger = get_logger()
     return RosterService(logger)
+
+
+@lru_cache
+def get_my_events_service() -> MyEventsService:
+    """Get My Events service instance"""
+    logger = get_logger()
+    return MyEventsService(logger)
 
 
 @lru_cache
