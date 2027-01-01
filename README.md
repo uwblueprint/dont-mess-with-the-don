@@ -301,7 +301,7 @@ People get strikes for missing events. They're stored in the `strikes` table and
 |---|---|---|
 | `STRIKE_NO_SHOW_GRACE_MINUTES` | `60` | How long after an event ends, with no check-in, before a no-show strike is given |
 | `STRIKE_LATE_CANCELLATION_HOURS` | `48` | Cancelling less than this many hours before the start gives a strike |
-| `STRIKE_EXPIRY_MONTHS` | `6` | Strikes expire this many months after the event's start |
+| `STRIKE_EXPIRY_MONTHS` | `6` | Strikes expire this many months after they're given |
 | `STRIKE_NO_SHOW_START` | unset | Only events ending at or after this time (e.g. `2026-12-01T00:00:00`) give no-show strikes. Unset means no-show strikes are off. Set it to when check-in goes live, since attendance wasn't recorded before that. |
 
 ## Auth

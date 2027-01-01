@@ -57,8 +57,23 @@ async def test_cancelling_less_than_48_hours_before_gives_a_strike(
     assert strikes[0].reason == StrikeReasonEnum.LATE_CANCELLATION
     assert strikes[0].registration_id == registration.id
     assert strikes[0].user_id == registration.user_id
-    # Event starts 2026-12-03 08:00, so the strike expires 6 months later
-    assert strikes[0].expires_at == datetime(2027, 6, 3, 8, 0)
+    # Given at NOW (2026-12-01 09:00), so the strike expires 6 months later
+    assert strikes[0].expires_at == datetime(2027, 6, 1, 9, 0)
+
+
+async def test_cancelling_late_for_a_child_strikes_the_guardian(
+    db_session, service, make_user, make_event, make_registration
+):
+    guardian = await make_user()
+    child = await make_user(email=None, profile_type="child", guardian_id=guardian.id)
+    event = await make_event(start=NOW + timedelta(hours=47))
+    registration = await make_registration(child, event)
+    await db_session.commit()
+
+    await service.update_registration(db_session, registration.id, CANCELLED)
+
+    [strike] = await _strikes(db_session)
+    assert (strike.user_id, strike.registration_id) == (guardian.id, registration.id)
 
 
 @pytest.mark.parametrize("hours_before_start", [48, 72, 24 * 14])

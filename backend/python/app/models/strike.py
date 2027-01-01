@@ -9,7 +9,8 @@ from .enum import StrikeReasonEnum
 
 
 class StrikeBase(SQLModel):
-    # The person who missed the event. For a child, that's the child, not the guardian.
+    # Who the strike counts against. For a child, that's the guardian; the registration
+    # shows which child it was for.
     user_id: int = Field(foreign_key="users.id", index=True)
     # Manual strikes may not be tied to an event or a registration
     event_id: UUID | None = Field(default=None, foreign_key="events.id")
@@ -57,7 +58,8 @@ class StrikeRead(StrikeBase):
 
 
 class StrikeWithUserRead(StrikeRead):
-    """A strike labelled with the name of the person it belongs to"""
+    """A strike labelled with the name of the person who was registered, such as the user's
+    child, or the user's own name if it isn't tied to a registration"""
 
     first_name: str | None
     last_name: str | None
