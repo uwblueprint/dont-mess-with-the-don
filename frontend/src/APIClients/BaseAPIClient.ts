@@ -1,4 +1,8 @@
-import axios, { AxiosResponse, AxiosRequestConfig } from "axios";
+import axios, {
+  AxiosResponse,
+  AxiosRequestConfig,
+  AxiosRequestHeaders,
+} from "axios";
 import { camelizeKeys, decamelizeKeys } from "humps";
 import auth from "../firebase";
 
@@ -24,7 +28,10 @@ baseAPIClient.interceptors.request.use(async (config: AxiosRequestConfig) => {
   // getIdToken refreshes the token when it is about to expire
   const token = await auth.currentUser?.getIdToken();
   if (token) {
-    newConfig.headers = { ...config.headers, Authorization: `Bearer ${token}` };
+    newConfig.headers = {
+      ...config.headers,
+      Authorization: `Bearer ${token}`,
+    } as AxiosRequestHeaders;
   }
 
   if (config.params) {
