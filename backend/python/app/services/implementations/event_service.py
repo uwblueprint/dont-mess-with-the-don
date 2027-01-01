@@ -8,6 +8,12 @@ from sqlmodel import col, select
 
 from app.models.event import Event, EventCreate, EventUpdate
 from app.models.event_type import EventType
+from app.utilities.registration_window import check_event_window
+from app.utilities.spots import get_spot_counts, lock_event
+
+
+class RegistrationTypeLockedError(ValueError):
+    """The registration type can't change because someone is already registered."""
 
 
 class EventService:
@@ -106,20 +112,31 @@ class EventService:
     ) -> Event | None:
         """Update existing event"""
         try:
-            statement = select(Event).where(Event.id == event_id)
-            result = await session.execute(statement)
-            event = result.scalars().first()
+            event = await lock_event(session, event_id)
 
             if not event:
                 self.logger.error(f"Event with id {event_id} not found")
                 return None
 
             update_data = event_data.model_dump(exclude_unset=True)
+            new_type = update_data.get("registration_type", event.registration_type)
+            if new_type != event.registration_type:
+                counts = (await get_spot_counts(session, [event_id]))[event_id]
+                if counts.accepted or counts.waitlisted:
+                    raise RegistrationTypeLockedError(
+                        "The registration type can't change once someone has registered"
+                    )
             if "notification_body" in update_data:
                 body = update_data["notification_body"]
                 update_data["notification_body"] = (body.strip() or None) if body else None
             for field, value in update_data.items():
                 setattr(event, field, value)
+            check_event_window(
+                event.registration_type,
+                event.registration_opens_at,
+                event.registration_closes_at,
+                event.start_datetime,
+            )
 
             await session.commit()
             await session.refresh(event)

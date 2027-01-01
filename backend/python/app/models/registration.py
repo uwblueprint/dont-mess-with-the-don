@@ -1,8 +1,8 @@
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Enum
+from sqlalchemy import Enum, Index, text
 from sqlmodel import Column, Field, SQLModel
 
 from .base import BaseModel
@@ -14,6 +14,8 @@ class RegistrationBase(SQLModel):
 
     user_id: int = Field(foreign_key="users.id")
     event_instance_id: UUID = Field(foreign_key="events.id")
+    # Shared by everyone in one sign-up, who are accepted or waitlisted together
+    group_id: UUID = Field(default_factory=uuid4)
     status: RegistrationStatusEnum = Field(
         default=RegistrationStatusEnum.WAITLIST,
         sa_column=Column(
@@ -37,14 +39,25 @@ class Registration(RegistrationBase, BaseModel, table=True):
     """Registration model"""
 
     __tablename__ = "registrations"
+    __table_args__ = (
+        Index(
+            "uq_registrations_user_event_active",
+            "user_id",
+            "event_instance_id",
+            unique=True,
+            postgresql_where=text("status <> 'cancelled'"),
+            sqlite_where=text("status <> 'cancelled'"),
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
 
 
-class RegistrationCreate(RegistrationBase):
-    """Registration creation request"""
+class RegistrationCreate(SQLModel):
+    """Sign-up request for one person or one family. The server decides everything else."""
 
-    pass
+    event_instance_id: UUID
+    user_ids: list[int] = Field(min_length=1)
 
 
 class RegistrationRead(RegistrationBase):

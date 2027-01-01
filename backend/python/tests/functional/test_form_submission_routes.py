@@ -1,6 +1,10 @@
 import uuid
+from datetime import timedelta
+
+from app.services.implementations.check_in_service import toronto_now
 
 BASE = "/form_submissions/"
+START = toronto_now() + timedelta(days=14)
 
 
 def make_response(tshirt_size: str) -> dict:
@@ -127,8 +131,8 @@ async def create_event_with_form(client, name: str, *, on_event_type: bool = Fal
             "event_status": "published",
             "event_type_id": event_type_response.json()["id"],
             "headline_image_key": "headline-images/beach.png",
-            "start_datetime": "2026-11-15T10:00:00",
-            "end_datetime": "2026-11-15T12:00:00",
+            "start_datetime": START.isoformat(),
+            "end_datetime": (START + timedelta(hours=2)).isoformat(),
             "form_json": None if on_event_type else TSHIRT_FORM,
         },
     )
@@ -233,8 +237,8 @@ async def test_form_submission_for_event_without_form_is_not_checked(client):
             "event_status": "published",
             "event_type_id": event_type_response.json()["id"],
             "headline_image_key": "headline-images/beach.png",
-            "start_datetime": "2026-11-15T10:00:00",
-            "end_datetime": "2026-11-15T12:00:00",
+            "start_datetime": START.isoformat(),
+            "end_datetime": (START + timedelta(hours=2)).isoformat(),
         },
     )
     assert event_response.status_code == 201
@@ -266,10 +270,10 @@ async def register(client, email: str, event_id: str) -> tuple[int, int]:
     assert user_response.status_code == 201
     user_id = user_response.json()["id"]
     registration = await client.post(
-        "/registrations/", json={"user_id": user_id, "event_instance_id": event_id}
+        "/registrations/", json={"user_ids": [user_id], "event_instance_id": event_id}
     )
     assert registration.status_code == 201
-    return user_id, registration.json()["id"]
+    return user_id, registration.json()[0]["id"]
 
 
 async def submit(client, user_id: int, event_id: str, response_json: dict, form_id=None):

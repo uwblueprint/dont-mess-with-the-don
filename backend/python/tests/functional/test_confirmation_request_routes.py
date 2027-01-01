@@ -1,14 +1,35 @@
 import uuid
+from datetime import timedelta
 
 import pytest
 
 from app.dependencies.auth import get_current_user
 from app.models.enum import UserRole
 from app.models.user import User
+from app.services.implementations.check_in_service import toronto_now
 
 BASE = "/confirmation_requests/"
 USERS_BASE = "/users/"
 REGISTRATIONS_BASE = "/registrations/"
+
+
+async def _create_event(client) -> str:
+    start = toronto_now() + timedelta(days=14)
+    response = await client.post(
+        "/events",
+        json={
+            "name": "Confirmation test",
+            "description": "Tests confirmation requests",
+            "location": "Toronto",
+            "max_attendees": 10,
+            "event_status": "published",
+            "headline_image_key": "headline-images/event.jpg",
+            "start_datetime": start.isoformat(),
+            "end_datetime": (start + timedelta(hours=2)).isoformat(),
+        },
+    )
+    assert response.status_code == 201
+    return response.json()["id"]
 
 
 async def _create_registration(client, email: str, event_id: str | None = None) -> dict:
@@ -17,13 +38,13 @@ async def _create_registration(client, email: str, event_id: str | None = None) 
     assert user_resp.status_code == 201
     user_id = user_resp.json()["id"]
 
-    event_id = event_id or str(uuid.uuid4())
+    event_id = event_id or await _create_event(client)
     reg_resp = await client.post(
         REGISTRATIONS_BASE,
-        json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"},
+        json={"user_ids": [user_id], "event_instance_id": event_id},
     )
     assert reg_resp.status_code == 201
-    return reg_resp.json()
+    return reg_resp.json()[0]
 
 
 def _confirmation_payload(registration_id: int, **overrides) -> dict:
@@ -104,8 +125,8 @@ async def test_get_nonexistent_confirmation_request_returns_404(client):
 
 
 async def test_get_confirmation_requests_filtered_by_event_returns_matching_records(client):
-    event_id = str(uuid.uuid4())
-    other_event_id = str(uuid.uuid4())
+    event_id = await _create_event(client)
+    other_event_id = await _create_event(client)
 
     # Two registrations for the target event, one for a different event
     reg1 = await _create_registration(client, "cr_event1@example.com", event_id)

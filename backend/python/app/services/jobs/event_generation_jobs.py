@@ -32,6 +32,10 @@ def occurrence_datetimes(
     return list(rule.between(window_start, window_end, inc=True))
 
 
+def _hours_before(start_datetime: datetime, hours: int | None) -> datetime | None:
+    return None if hours is None else start_datetime - timedelta(hours=hours)
+
+
 def _event_from_series(
     series: EventSeries, start_datetime: datetime, notification_body: str | None
 ) -> Event:
@@ -54,6 +58,14 @@ def _event_from_series(
         event_series_id=series.id,
         waiver_template_id=series.waiver_template_id,
         notification_body=notification_body,
+        registration_type=series.registration_type,
+        max_waitlist=series.max_waitlist,
+        registration_opens_at=_hours_before(start_datetime, series.registration_opens_hours_before),
+        registration_closes_at=_hours_before(
+            start_datetime, series.registration_closes_hours_before
+        ),
+        sign_up_mode=series.sign_up_mode,
+        max_children=series.max_children,
     )
 
 

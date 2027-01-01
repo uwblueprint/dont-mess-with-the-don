@@ -19,6 +19,7 @@ def _test_payload(**overrides):
         "start_time": "10:00:00",
         "end_time": "12:00:00",
         "registration_type": "lottery",
+        "registration_closes_hours_before": 24,
     }
     payload.update(overrides)
     return payload

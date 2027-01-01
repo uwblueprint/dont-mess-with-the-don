@@ -1,4 +1,3 @@
-import uuid
 from datetime import date, timedelta
 
 import pytest
@@ -6,6 +5,7 @@ from firebase_admin import auth as firebase_auth
 
 from app.dependencies import auth
 from app.dependencies.auth import get_current_user, get_token_claims
+from app.services.implementations.check_in_service import toronto_now
 
 REGISTER_BODY = {
     "first_name": "Sam",
@@ -135,6 +135,21 @@ async def test_event_browsing_needs_no_login(app, client):
 
 async def test_attendee_can_register_self_and_child_but_not_others(client, log_in_as):
     stranger = await client.post("/users/", json={"email": "stranger@example.com"})
+    start = toronto_now() + timedelta(days=14)
+    event = await client.post(
+        "/events",
+        json={
+            "name": "Cleanup",
+            "description": "d",
+            "location": "Toronto",
+            "max_attendees": 10,
+            "event_status": "published",
+            "headline_image_key": "headline-images/cleanup.jpg",
+            "start_datetime": start.isoformat(),
+            "end_datetime": (start + timedelta(hours=2)).isoformat(),
+        },
+    )
+    event_id = event.json()["id"]
     back_to_admin = log_in_as()
     me = await client.post("/auth/register", json=REGISTER_BODY)
     my_id = me.json()["id"]
@@ -143,12 +158,16 @@ async def test_attendee_can_register_self_and_child_but_not_others(client, log_i
     log_in_as()
 
     def registration_for(user_id):
-        return {"user_id": user_id, "event_instance_id": str(uuid.uuid4())}
+        return {"user_ids": [user_id], "event_instance_id": event_id}
 
     assert (await client.post("/registrations/", json=registration_for(my_id))).status_code == 201
     child_registration = registration_for(child.json()["id"])
     assert (await client.post("/registrations/", json=child_registration)).status_code == 201
     stranger_registration = registration_for(stranger.json()["id"])
     assert (await client.post("/registrations/", json=stranger_registration)).status_code == 403
-    stranger_submission = {**stranger_registration, "response_json": {}}
+    stranger_submission = {
+        "user_id": stranger.json()["id"],
+        "event_instance_id": event_id,
+        "response_json": {},
+    }
     assert (await client.post("/form_submissions/", json=stranger_submission)).status_code == 403

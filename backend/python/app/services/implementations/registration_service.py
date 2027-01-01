@@ -1,19 +1,36 @@
 import logging
 from datetime import datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.config import settings
-from app.models.enum import RegistrationStatusEnum, StrikeReasonEnum
+from app.models.enum import (
+    EventRegistrationTypeEnum,
+    RegistrationStatusEnum,
+    SignUpModeEnum,
+    StrikeReasonEnum,
+)
 from app.models.event import Event
+from app.models.form_submission import FormSubmission
 from app.models.registration import Registration, RegistrationCreate, RegistrationUpdate
-from app.services.implementations.check_in_service import toronto_now
+from app.models.user import User
+from app.services.implementations.check_in_service import EventNotFoundError, toronto_now
 from app.services.implementations.confirmation_request_service import ConfirmationRequestService
 from app.services.implementations.strike_service import StrikeService
 from app.services.interfaces.registration_service import IRegistrationService
+from app.utilities.spots import get_spot_counts, lock_event, place_for
+
+
+class SignUpRefusedError(ValueError):
+    """The event's rules don't allow this sign-up."""
+
+
+class UserNotFoundError(LookupError):
+    """Someone in the sign-up does not exist."""
 
 
 class RegistrationService(IRegistrationService):
@@ -57,24 +74,141 @@ class RegistrationService(IRegistrationService):
 
         return registration
 
-    async def create_registration(
-        self, session: AsyncSession, registration_data: RegistrationCreate
-    ) -> Registration:
-        """Create new registration"""
+    async def create_registrations(
+        self,
+        session: AsyncSession,
+        data: RegistrationCreate,
+        *,
+        by_admin: bool,
+        now: datetime | None = None,
+    ) -> list[Registration]:
+        """Sign up one person or one family: all accepted, all waitlisted, or all refused.
+
+        The caller must already have checked that the current user may act for everyone.
+        Admins skip the registration window and the sign-up mode.
+        """
+        now = now or toronto_now()
+        user_ids = list(dict.fromkeys(data.user_ids))
         try:
-            registration = Registration(**registration_data.model_dump())
-            session.add(registration)
+            event = await lock_event(session, data.event_instance_id)
+            if event is None:
+                raise EventNotFoundError(f"Event with id {data.event_instance_id} not found")
+            self._check_event_takes_sign_ups(event, by_admin, now)
+            people = await self._get_people(session, user_ids)
+            await self._check_people_can_sign_up(session, event, people, by_admin)
+
+            counts = (await get_spot_counts(session, [event.id]))[event.id]
+            status = place_for(event, counts, len(people))
+            if status is None:
+                raise SignUpRefusedError("This event is full")
+
+            response_ids = await self._get_response_ids(session, event.id, user_ids)
+            group_id = uuid4()
+            registrations = [
+                Registration(
+                    user_id=user_id,
+                    event_instance_id=event.id,
+                    group_id=group_id,
+                    status=status,
+                    registered_at=now,
+                    response_id=response_ids.get(user_id),
+                )
+                for user_id in user_ids
+            ]
+            session.add_all(registrations)
             await session.flush()
-            await self.confirmation_request_service.add_for_registration_if_required(
-                session, registration
-            )
+            for registration in registrations:
+                await self.confirmation_request_service.add_for_registration_if_required(
+                    session, registration
+                )
             await session.commit()
-            await session.refresh(registration)
-            return registration
+            return registrations
+        except (EventNotFoundError, UserNotFoundError, SignUpRefusedError):
+            await session.rollback()
+            raise
         except Exception as error:
-            self.logger.error(f"Failed to create registration: {error!s}")
+            self.logger.error(f"Failed to create registrations: {error!s}")
             await session.rollback()
             raise error
+
+    def _check_event_takes_sign_ups(self, event: Event, by_admin: bool, now: datetime) -> None:
+        if event.registration_type == EventRegistrationTypeEnum.DROPIN:
+            raise SignUpRefusedError("This is a drop-in event, so there is no need to register")
+        if event.event_status != "published":
+            raise SignUpRefusedError("This event isn't open for registration")
+        if event.start_datetime <= now:
+            raise SignUpRefusedError("This event has already started")
+        if by_admin:
+            return
+        if event.registration_opens_at is not None and now < event.registration_opens_at:
+            raise SignUpRefusedError("Registration hasn't opened yet")
+        if event.registration_closes_at is not None and now >= event.registration_closes_at:
+            raise SignUpRefusedError("Registration has closed")
+
+    async def _get_people(self, session: AsyncSession, user_ids: list[int]) -> list[User]:
+        result = await session.execute(select(User).where(col(User.id).in_(user_ids)))
+        users = {user.id: user for user in result.scalars()}
+        for user_id in user_ids:
+            if user_id not in users:
+                raise UserNotFoundError(f"User with id {user_id} not found")
+        return [users[user_id] for user_id in user_ids]
+
+    async def _check_people_can_sign_up(
+        self, session: AsyncSession, event: Event, people: list[User], by_admin: bool
+    ) -> None:
+        guardian_ids = {person.guardian_id or person.id for person in people}
+        if len(guardian_ids) > 1:
+            raise SignUpRefusedError("You can only sign up one family at a time")
+        [guardian_id] = guardian_ids
+
+        children = {person.id for person in people if person.guardian_id is not None}
+        if not by_admin:
+            if event.sign_up_mode == SignUpModeEnum.INDIVIDUAL and children:
+                raise SignUpRefusedError("Children can't be registered for this event")
+            if event.sign_up_mode == SignUpModeEnum.CHILD_ONLY and len(children) < len(people):
+                raise SignUpRefusedError("Only children can be registered for this event")
+
+        result = await session.execute(
+            select(User)
+            .join(Registration, col(Registration.user_id) == col(User.id))
+            .where(
+                Registration.event_instance_id == event.id,
+                Registration.status != RegistrationStatusEnum.CANCELLED,
+                or_(col(User.id) == guardian_id, col(User.guardian_id) == guardian_id),
+            )
+        )
+        registered = {user.id: user for user in result.scalars()}
+        if event.max_children is not None and children:
+            registered_children = {
+                user.id for user in registered.values() if user.guardian_id is not None
+            }
+            if len(children | registered_children) > event.max_children:
+                raise SignUpRefusedError(
+                    f"The most children one family can register for this event is "
+                    f"{event.max_children}"
+                )
+        duplicates = [
+            person.first_name or f"User {person.id}" for person in people if person.id in registered
+        ]
+        if duplicates:
+            raise SignUpRefusedError(f"Already registered for this event: {', '.join(duplicates)}")
+        if len(people) > event.max_attendees:
+            raise SignUpRefusedError(
+                f"This group is bigger than the event's capacity of {event.max_attendees}"
+            )
+
+    async def _get_response_ids(
+        self, session: AsyncSession, event_id: UUID, user_ids: list[int]
+    ) -> dict[int, int | None]:
+        """Each person's answers to the event's registration form, if they've answered it."""
+        result = await session.execute(
+            select(FormSubmission).where(
+                col(FormSubmission.user_id).in_(user_ids),
+                FormSubmission.event_instance_id == event_id,
+                col(FormSubmission.form_id).is_(None),
+            )
+        )
+        return {submission.user_id: submission.id for submission in result.scalars()}
 
     async def update_registration(
         self,

@@ -43,6 +43,15 @@ class RegistrationStatusEnum(str, Enum):
     WAITLIST = "waitlist"
 
 
+class RegistrationStateEnum(str, Enum):
+    NOT_OPEN = "not_open"
+    OPEN = "open"
+    WAITLIST = "waitlist"
+    FULL = "full"
+    CLOSED = "closed"
+    DROP_IN = "drop_in"
+
+
 class ConfirmationRequestStatusEnum(str, Enum):
     PENDING = "pending"
     FAILED = "failed"
@@ -54,6 +63,12 @@ class EventRegistrationTypeEnum(str, Enum):
     LOTTERY = "lottery"
     AUTO_APPROVE = "auto_approve"
     DROPIN = "dropin"
+
+
+class SignUpModeEnum(str, Enum):
+    INDIVIDUAL = "individual"
+    CHILD_ONLY = "child_only"
+    GROUP = "group"
 
 
 class QuestionTypeEnum(str, Enum):
