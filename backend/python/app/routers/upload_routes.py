@@ -23,6 +23,7 @@ from app.utilities.uploads import (
     WAIVER_TEMPLATE,
     CheckedUpload,
     check_upload,
+    remove_metadata,
     request_body_limit,
     store_checked_batch,
     store_upload,
@@ -78,7 +79,8 @@ async def upload_post_event_photos(
 ) -> list[UploadResult]:
     """Post-event photos for one event (private).
 
-    Every file is checked before any is stored, so one bad file means nothing is stored.
+    Every file is checked and has its metadata removed before any is stored, so one bad
+    file means nothing is stored.
     This doesn't attach the photos: clients PATCH the event's `post_event_photo_keys`,
     which is where the per-event limit (MAX_PHOTOS_PER_EVENT) is enforced. Counting here
     would block uploading a replacement for a full event before swapping it in.
@@ -95,6 +97,8 @@ async def upload_post_event_photos(
             detail=f"Event with id {event_id} not found",
         )
     checked: list[CheckedUpload] = [await check_upload(f, POST_EVENT_PHOTO) for f in files]
+    for upload in checked:
+        await remove_metadata(upload, POST_EVENT_PHOTO)
 
     return await store_checked_batch(
         checked, POST_EVENT_PHOTO, f"events/{event_id}/photos", storage
