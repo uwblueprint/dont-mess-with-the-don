@@ -237,7 +237,7 @@ To be accepted for an event that has a form, a response must use the form's `for
 
 ### Feedback forms
 
-Reusable forms that aren't tied to one event, such as a post-event feedback form, live in the `forms` table (`id` + `form_json`, same format as above) and are managed through `/forms`.
+The post-event feedback form isn't tied to one event. It lives in the `forms` table (`id` + `form_json`, same format as above), and the newest row is the current form for every event. `GET /feedback-form` returns it, and `PUT /feedback-form` (admin, short-answer questions only) saves changes as a new row, so old answers keep the questions they answered. `/forms` gives access to every row.
 
 - A submission to one of these forms sets `form_id` on the form submission. Its response is checked against that form instead of the event's registration form. Submissions without a `form_id` are registration responses, as before.
 - `GET /events/{event_id}/feedback` returns every submission for that event that has a `form_id`. `GET /form_submissions/?form_id=...` filters by form.
@@ -310,7 +310,7 @@ Logins are handled by Firebase Auth (the dev project is `dmwtd-dev`). The fronte
 
 - Right after signing up with Firebase, the frontend calls `POST /auth/register` once to create the profile. People under 16 are rejected (a guardian registers them), and an email or phone number already on a profile gets a 409. `GET /users/me` returns the profile, including `role` (`attendee` or `admin`).
 - 401 means the token is missing or invalid. 403 means the account has no profile yet, or isn't allowed to do that.
-- Browsing events, event types and event series is public. Anyone logged in can register themselves or their children for an event and submit forms for them. Everything else is admin-only.
+- Browsing events, event types and event series is public. Anyone logged in can register themselves or their children for an event and submit forms for them (feedback only for events that person attended, once per event). Everything else is admin-only.
 - Nobody can make themselves an admin through the API. To make your local account one:
   `docker exec -it don-db psql -U postgres -d dmwtd -c "UPDATE users SET role='admin' WHERE email='you@example.com';"`
 - To call protected routes from Swagger (`/docs`):

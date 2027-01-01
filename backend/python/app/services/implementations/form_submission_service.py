@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.models.attendance import Attendance
 from app.models.event import Event
 from app.models.event_type import EventType
 from app.models.form import FormDefinition
@@ -19,6 +20,10 @@ from app.models.form_submission import (
 from app.models.form_template import FormTemplate
 from app.models.registration import Registration
 from app.utilities.form_validation import validate_form_response
+
+
+class FeedbackRefusedError(Exception):
+    """This person can't give feedback for this event."""
 
 
 class FormSubmissionService:
@@ -171,8 +176,32 @@ class FormSubmissionService:
             .values(response_id=submission.id)
         )
 
+    async def _check_can_give_feedback(
+        self, session: AsyncSession, user_id: int, event_id: UUID
+    ) -> None:
+        """Raises FeedbackRefusedError unless they attended and haven't given feedback yet"""
+        # The lock makes two submits at once take turns, even on different form versions
+        result = await session.execute(
+            select(Attendance)
+            .where(Attendance.user_id == user_id, Attendance.event_instance_id == event_id)
+            .with_for_update()
+        )
+        attendance = result.scalars().first()
+        if attendance is None or attendance.attended_at is None:
+            raise FeedbackRefusedError("You can only give feedback for events you attended")
+
+        earlier = await session.execute(
+            select(FormSubmission.id).where(
+                FormSubmission.user_id == user_id,
+                FormSubmission.event_instance_id == event_id,
+                FormSubmission.form_id.is_not(None),  # type: ignore[union-attr]
+            )
+        )
+        if earlier.first() is not None:
+            raise FeedbackRefusedError("You already gave feedback for this event")
+
     async def create_form_submission(
-        self, session: AsyncSession, form_submission_data: FormSubmissionCreate
+        self, session: AsyncSession, form_submission_data: FormSubmissionCreate, *, by_admin: bool
     ) -> tuple[FormSubmission, bool]:
         """Save a user's response to one form of an event.
 
@@ -181,8 +210,12 @@ class FormSubmissionService:
         event's registration form is linked from the user's registration for
         that event.
 
+        Feedback (a submission with a form_id) is stricter unless by_admin: only
+        for an event they attended, and only once, whichever version of the form.
+
         Returns the submission and whether it was newly created. Raises
-        ValueError if the response does not match the form.
+        ValueError if the response does not match the form, and
+        FeedbackRefusedError if they can't give feedback.
         """
         await self._validate_response(
             session,
@@ -191,16 +224,20 @@ class FormSubmissionService:
             form_submission_data.response_json,
         )
         try:
-            return await self._save_submission(session, form_submission_data)
+            return await self._save_submission(session, form_submission_data, by_admin)
         except IntegrityError:
             # A concurrent submit inserted the row first (unique index); the
-            # retry finds that row and updates it
-            return await self._save_submission(session, form_submission_data)
+            # retry finds that row and updates it, or refuses a second feedback
+            return await self._save_submission(session, form_submission_data, by_admin)
 
     async def _save_submission(
-        self, session: AsyncSession, form_submission_data: FormSubmissionCreate
+        self, session: AsyncSession, form_submission_data: FormSubmissionCreate, by_admin: bool
     ) -> tuple[FormSubmission, bool]:
         try:
+            if form_submission_data.form_id is not None and not by_admin:
+                await self._check_can_give_feedback(
+                    session, form_submission_data.user_id, form_submission_data.event_instance_id
+                )
             form_submission = await self._find_submission(
                 session,
                 form_submission_data.user_id,
@@ -224,6 +261,9 @@ class FormSubmissionService:
             await session.commit()
             await session.refresh(form_submission)
             return form_submission, created
+        except FeedbackRefusedError:
+            await session.rollback()
+            raise
         except Exception as error:
             self.logger.error(f"Failed to save form submission: {error!s}")
             await session.rollback()

@@ -6,13 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.auth import ensure_can_act_for, get_current_user, require_admin
 from app.dependencies.services import get_form_submission_service
 from app.models import get_session
+from app.models.enum import UserRole
 from app.models.form_submission import (
     FormSubmissionCreate,
     FormSubmissionRead,
     FormSubmissionUpdate,
 )
 from app.models.user import User
-from app.services.implementations.form_submission_service import FormSubmissionService
+from app.services.implementations.form_submission_service import (
+    FeedbackRefusedError,
+    FormSubmissionService,
+)
 
 router = APIRouter(prefix="/form_submissions", tags=["form_submissions"])
 
@@ -85,16 +89,19 @@ async def create_form_submission(
     """Submit a form for yourself or your child (admins: for anyone).
 
     A user has one submission per form per event: submitting again updates it
-    (200) instead of creating another (201).
+    (200) instead of creating another (201). Feedback (with a form_id) is only for
+    events they attended, and only once per event (409), except for admins.
     """
     await ensure_can_act_for(session, current_user, form_submission.user_id)
     try:
         saved, created = await form_submission_service.create_form_submission(
-            session, form_submission
+            session, form_submission, by_admin=current_user.role == UserRole.ADMIN
         )
         if not created:
             response.status_code = status.HTTP_200_OK
         return FormSubmissionRead.model_validate(saved)
+    except FeedbackRefusedError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

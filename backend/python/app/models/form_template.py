@@ -1,11 +1,12 @@
 from uuid import UUID, uuid4
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
 from .base import BaseModel
-from .form import validate_form_json
+from .enum import QuestionTypeEnum
+from .form import FormQuestion, validate_form_json
 
 
 def _validate_required_form_json(value: dict) -> dict:
@@ -55,3 +56,28 @@ class FormTemplateUpdate(SQLModel):
         if value is None:
             return None
         return _validate_required_form_json(value)
+
+
+class FeedbackFormUpdate(SQLModel):
+    """What admins choose on the feedback form; the server sets its formId and version"""
+
+    title: str
+    questions: list[FormQuestion]
+
+    @model_validator(mode="after")
+    def _validate_form(self) -> "FeedbackFormUpdate":
+        if any(question.type != QuestionTypeEnum.SHORT_ANSWER for question in self.questions):
+            raise ValueError("Every feedback question must be a short answer")
+        self.to_form(version=1)
+        return self
+
+    def to_form(self, version: int) -> FormTemplateCreate:
+        """Raises ValueError if this isn't a valid FormDefinition"""
+        return FormTemplateCreate(
+            form_json={
+                "formId": "event_feedback",
+                "version": version,
+                "title": self.title,
+                "questions": [question.model_dump() for question in self.questions],
+            }
+        )
