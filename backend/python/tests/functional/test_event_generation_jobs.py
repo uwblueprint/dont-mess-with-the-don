@@ -7,7 +7,7 @@ from sqlmodel import SQLModel, select
 
 from app import models
 from app.config import settings
-from app.models.enum import EventRegistrationTypeEnum
+from app.models.enum import EventRegistrationTypeEnum, SignUpModeEnum
 from app.models.event import Event
 from app.models.event_series import EventSeries
 from app.models.event_type import EventType
@@ -141,3 +141,43 @@ async def test_generated_events_get_the_default_notification_body(job_session_ma
     without_type = [e.notification_body for e in events if e.event_type_id is None]
     assert with_type and all(body == "Bring water and gloves" for body in with_type)
     assert without_type and all(body is None for body in without_type)
+
+
+async def test_generated_events_inherit_registration_settings(job_session_maker, monkeypatch):
+    monkeypatch.setattr(settings, "event_generation_horizon_days", 2)
+    lottery = make_series(
+        registration_type=EventRegistrationTypeEnum.LOTTERY,
+        max_waitlist=5,
+        sign_up_mode=SignUpModeEnum.CHILD_ONLY,
+        max_children=2,
+        registration_opens_hours_before=168,
+        registration_closes_hours_before=24,
+    )
+    always_open = make_series(name="No window", max_waitlist=0)
+    async with job_session_maker() as session:
+        session.add_all([lottery, always_open])
+        await session.commit()
+
+    assert await generate_recurring_events(datetime(2026, 1, 2, 9)) == 6
+
+    async with job_session_maker() as session:
+        events = list((await session.execute(select(Event))).scalars())
+    lottery_events = [e for e in events if e.event_series_id == lottery.id]
+    assert len(lottery_events) == 3
+    for event in lottery_events:
+        assert event.registration_type == EventRegistrationTypeEnum.LOTTERY
+        assert event.max_waitlist == 5
+        assert event.sign_up_mode == SignUpModeEnum.CHILD_ONLY
+        assert event.max_children == 2
+        assert event.registration_opens_at == event.start_datetime - timedelta(days=7)
+        assert event.registration_closes_at == event.start_datetime - timedelta(days=1)
+        assert event.lottery_drawn_at is None
+    always_open_events = [e for e in events if e.event_series_id == always_open.id]
+    assert len(always_open_events) == 3
+    for event in always_open_events:
+        assert event.registration_type == EventRegistrationTypeEnum.AUTO_APPROVE
+        assert event.max_waitlist == 0
+        assert event.sign_up_mode == SignUpModeEnum.GROUP
+        assert event.max_children is None
+        assert event.registration_opens_at is None
+        assert event.registration_closes_at is None

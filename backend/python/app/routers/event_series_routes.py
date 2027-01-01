@@ -10,6 +10,7 @@ from app.models.event_series import EventSeriesCreate, EventSeriesRead, EventSer
 from app.serializers.event_series import event_series_read
 from app.services.implementations.event_series_service import EventSeriesService
 from app.services.interfaces.storage_service import IStorageService
+from app.utilities.registration_window import RegistrationWindowError
 
 router = APIRouter(prefix="/event-series", tags=["event-series"])
 
@@ -88,6 +89,8 @@ async def update_event_series(
         updated_event_series = await event_series_service.update_event_series(
             session, event_series_id, event_series
         )
+    except RegistrationWindowError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,9 +28,14 @@ class IRegistrationService(ABC):
         pass
 
     @abstractmethod
-    async def create_registration(
-        self, session: AsyncSession, registration_data: RegistrationCreate
-    ) -> Registration:
+    async def create_registrations(
+        self,
+        session: AsyncSession,
+        data: RegistrationCreate,
+        *,
+        by_admin: bool,
+        now: datetime | None = None,
+    ) -> list[Registration]:
         pass
 
     @abstractmethod

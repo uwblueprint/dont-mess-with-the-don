@@ -6,6 +6,7 @@ from sqlmodel import select
 
 from app.models.event_series import EventSeries, EventSeriesCreate, EventSeriesUpdate
 from app.services.interfaces.event_series_service import IEventSeriesService
+from app.utilities.registration_window import check_default_window
 
 
 class EventSeriesService(IEventSeriesService):
@@ -65,6 +66,11 @@ class EventSeriesService(IEventSeriesService):
             update_data = event_series_data.model_dump(exclude_unset=True)
             for field, value in update_data.items():
                 setattr(event_series, field, value)
+            check_default_window(
+                event_series.registration_type,
+                event_series.registration_opens_hours_before,
+                event_series.registration_closes_hours_before,
+            )
 
             await session.commit()
             await session.refresh(event_series)

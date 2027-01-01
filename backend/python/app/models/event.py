@@ -1,15 +1,20 @@
 import secrets
 from datetime import datetime
+from typing import Self
 from uuid import UUID, uuid4
 
-from pydantic import field_validator
-from sqlalchemy import ARRAY, String, Text, UniqueConstraint
+from pydantic import field_validator, model_validator
+from sqlalchemy import ARRAY, Enum, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
+from app.utilities.registration_window import check_event_window
+
 from .base import BaseModel
+from .enum import EventRegistrationTypeEnum, RegistrationStateEnum, SignUpModeEnum
 from .form import validate_form_json
 from .object_key import ObjectKey, ObjectKeys
+from .toronto_datetime import TorontoDatetime
 
 CHECK_IN_TOKEN_MAX_LENGTH = 64
 
@@ -32,8 +37,8 @@ class EventBase(SQLModel):
     event_status: str = Field(min_length=1, max_length=255)
     event_type_id: UUID | None = Field(default=None, foreign_key="event_types.id")
     headline_image_key: ObjectKey = Field(min_length=1)
-    start_datetime: datetime
-    end_datetime: datetime
+    start_datetime: TorontoDatetime
+    end_datetime: TorontoDatetime
     post_event_photo_keys: ObjectKeys = Field(
         default_factory=list, max_length=MAX_PHOTOS_PER_EVENT, sa_column=Column(ARRAY(String))
     )
@@ -42,6 +47,32 @@ class EventBase(SQLModel):
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
     notification_body: str | None = Field(default=None, sa_type=Text)
     form_json: dict | None = Field(default=None, sa_column=Column(JSONB))
+    registration_type: EventRegistrationTypeEnum = Field(
+        default=EventRegistrationTypeEnum.AUTO_APPROVE,
+        sa_column=Column(
+            Enum(
+                EventRegistrationTypeEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="eventregistrationtypeenum",
+            ),
+            nullable=False,
+        ),
+    )
+    max_waitlist: int = Field(default=0, ge=0)
+    registration_opens_at: TorontoDatetime | None = Field(default=None)
+    registration_closes_at: TorontoDatetime | None = Field(default=None)
+    sign_up_mode: SignUpModeEnum = Field(
+        default=SignUpModeEnum.GROUP,
+        sa_column=Column(
+            Enum(
+                SignUpModeEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="signupmodeenum",
+            ),
+            nullable=False,
+        ),
+    )
+    max_children: int | None = Field(default=None, ge=1)
 
 
 class Event(EventBase, BaseModel, table=True):
@@ -64,6 +95,7 @@ class Event(EventBase, BaseModel, table=True):
         unique=True,
         max_length=CHECK_IN_TOKEN_MAX_LENGTH,
     )
+    lottery_drawn_at: datetime | None = Field(default=None)
 
 
 class EventCreate(EventBase):
@@ -74,6 +106,16 @@ class EventCreate(EventBase):
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
 
+    @model_validator(mode="after")
+    def _check_registration_window(self) -> Self:
+        check_event_window(
+            self.registration_type,
+            self.registration_opens_at,
+            self.registration_closes_at,
+            self.start_datetime,
+        )
+        return self
+
 
 class EventRead(EventBase):
     """Event response model"""
@@ -82,6 +124,10 @@ class EventRead(EventBase):
     post_event_photo_keys: list[str] = Field(default_factory=list, exclude=True)
     headline_image_url: str
     post_event_photo_urls: list[str] = Field(default_factory=list)
+    lottery_drawn_at: datetime | None
+    spots_filled: int
+    waitlist_count: int
+    registration_state: RegistrationStateEnum
     id: UUID
     created_at: datetime | None
     updated_at: datetime | None
@@ -105,12 +151,18 @@ class EventUpdate(SQLModel):
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
     event_status: str | None = Field(default=None, min_length=1, max_length=255)
     headline_image_key: ObjectKey | None = Field(default=None, min_length=1)
-    start_datetime: datetime | None = Field(default=None)
-    end_datetime: datetime | None = Field(default=None)
+    start_datetime: TorontoDatetime | None = Field(default=None)
+    end_datetime: TorontoDatetime | None = Field(default=None)
     post_event_photo_keys: ObjectKeys | None = Field(default=None, max_length=MAX_PHOTOS_PER_EVENT)
     notes: list[str] | None = Field(default=None)
     notification_body: str | None = Field(default=None, sa_type=Text)
     form_json: dict | None = Field(default=None)
+    registration_type: EventRegistrationTypeEnum | None = Field(default=None)
+    max_waitlist: int | None = Field(default=None, ge=0)
+    registration_opens_at: TorontoDatetime | None = Field(default=None)
+    registration_closes_at: TorontoDatetime | None = Field(default=None)
+    sign_up_mode: SignUpModeEnum | None = Field(default=None)
+    max_children: int | None = Field(default=None, ge=1)
 
     @field_validator("post_event_photo_keys")
     @classmethod
@@ -123,3 +175,10 @@ class EventUpdate(SQLModel):
     @classmethod
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
+
+    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @classmethod
+    def reject_null_required_fields(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value

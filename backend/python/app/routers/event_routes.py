@@ -19,10 +19,12 @@ from app.models.event import EventCheckInLink, EventCreate, EventRead, EventUpda
 from app.models.form_submission import FormSubmissionRead
 from app.models.user import User
 from app.serializers.event import event_read
-from app.services.implementations.event_service import EventService
+from app.services.implementations.event_service import EventService, RegistrationTypeLockedError
 from app.services.implementations.form_submission_service import FormSubmissionService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities.photo_access import get_event_ids_with_visible_photos
+from app.utilities.registration_window import RegistrationWindowError
+from app.utilities.spots import get_spot_counts
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -55,12 +57,17 @@ async def get_events(
             starts_after=starts_after_datetime,
             starts_before=starts_before_datetime,
         )
+        event_ids = [e.id for e in events]
         # Post-event photos only for admins and each event's attendees
         visible_photo_event_ids = await get_event_ids_with_visible_photos(
-            session, current_user, [e.id for e in events]
+            session, current_user, event_ids
         )
+        spots = await get_spot_counts(session, event_ids)
         return [
-            event_read(e, storage, include_photos=e.id in visible_photo_event_ids) for e in events
+            event_read(
+                e, storage, include_photos=e.id in visible_photo_event_ids, spots=spots[e.id]
+            )
+            for e in events
         ]
     except Exception as e:
         raise HTTPException(
@@ -108,7 +115,13 @@ async def get_event(
     visible_photo_event_ids = await get_event_ids_with_visible_photos(
         session, current_user, [event.id]
     )
-    return event_read(event, storage, include_photos=event.id in visible_photo_event_ids)
+    spots = await get_spot_counts(session, [event.id])
+    return event_read(
+        event,
+        storage,
+        include_photos=event.id in visible_photo_event_ids,
+        spots=spots[event.id],
+    )
 
 
 @router.get(
@@ -166,13 +179,21 @@ async def update_event(
     storage: IStorageService = Depends(get_storage_service),
 ) -> EventRead:
     """Update an existing event"""
-    updated_event = await event_service.update_event(session, event_id, event)
+    try:
+        updated_event = await event_service.update_event(session, event_id, event)
+    except RegistrationWindowError as e:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
+        ) from e
+    except RegistrationTypeLockedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     if not updated_event:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail=f"Event with id {event_id} not found",
         )
-    return event_read(updated_event, storage, include_photos=True)
+    spots = await get_spot_counts(session, [updated_event.id])
+    return event_read(updated_event, storage, include_photos=True, spots=spots[updated_event.id])
 
 
 @router.delete(

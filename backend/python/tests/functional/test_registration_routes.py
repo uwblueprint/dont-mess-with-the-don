@@ -1,8 +1,38 @@
-import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 BASE = "/registrations/"
+
+
+async def create_event(client, **fields) -> str:
+    start = datetime.now(ZoneInfo("America/Toronto")).replace(tzinfo=None) + timedelta(days=14)
+    response = await client.post(
+        "/events",
+        json={
+            "name": "Registration test",
+            "description": "Tests registrations",
+            "location": "Toronto",
+            "max_attendees": 10,
+            "event_status": "published",
+            "headline_image_key": "headline-images/event.jpg",
+            "start_datetime": start.isoformat(),
+            "end_datetime": (start + timedelta(hours=2)).isoformat(),
+            **fields,
+        },
+    )
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+async def create_full_event(client) -> str:
+    """An event whose only spot is taken, so the next sign-up is waitlisted"""
+    event_id = await create_event(client, max_attendees=1, max_waitlist=5)
+    user = await client.post("/users/", json={"email": "took_the_spot@example.com"})
+    signup = await client.post(
+        BASE, json={"user_ids": [user.json()["id"]], "event_instance_id": event_id}
+    )
+    assert signup.json()[0]["status"] == "accepted"
+    return event_id
 
 
 async def test_eligible_signup_creates_pending_confirmation_request(client):
@@ -36,11 +66,7 @@ async def test_eligible_signup_creates_pending_confirmation_request(client):
     upcoming_event_id = await create_event(event_start)
     signup = await client.post(
         BASE,
-        json={
-            "user_id": user_id,
-            "event_instance_id": upcoming_event_id,
-            "status": "waitlist",
-        },
+        json={"user_ids": [user_id], "event_instance_id": upcoming_event_id},
     )
     assert signup.status_code == 201
 
@@ -48,7 +74,7 @@ async def test_eligible_signup_creates_pending_confirmation_request(client):
     assert requests.status_code == 200
     assert len(requests.json()) == 1
     request = requests.json()[0]
-    assert request["registration_id"] == signup.json()["id"]
+    assert request["registration_id"] == signup.json()[0]["id"]
     assert request["email_status"] == "pending"
     assert datetime.fromisoformat(request["deadline"]) == event_start - timedelta(hours=72)
 
@@ -56,9 +82,8 @@ async def test_eligible_signup_creates_pending_confirmation_request(client):
     other_signup = await client.post(
         BASE,
         json={
-            "user_id": other_user.json()["id"],
+            "user_ids": [other_user.json()["id"]],
             "event_instance_id": upcoming_event_id,
-            "status": "waitlist",
         },
     )
     assert other_signup.status_code == 201
@@ -98,10 +123,10 @@ async def test_late_eligible_signup_gets_deadline_24h_after_signup(client):
     upcoming_event_id = await create_event(event_start)
     signup = await client.post(
         BASE,
-        json={"user_id": user_id, "event_instance_id": upcoming_event_id, "status": "accepted"},
+        json={"user_ids": [user_id], "event_instance_id": upcoming_event_id},
     )
     assert signup.status_code == 201
-    signed_up_at = datetime.fromisoformat(signup.json()["created_at"])
+    signed_up_at = datetime.fromisoformat(signup.json()[0]["created_at"])
 
     requests = await client.get("/confirmation_requests/", params={"event_id": upcoming_event_id})
     assert len(requests.json()) == 1
@@ -116,15 +141,13 @@ async def test_create_registration_returns_201(client):
     assert user_response.status_code == 201
     user_id = user_response.json()["id"]
 
-    # We also need a valid event in the database due to foreign key constraints.
-    # Since we did metadata.create_all, the tables exist.
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
-    reg_payload = {"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+    reg_payload = {"user_ids": [user_id], "event_instance_id": event_id}
 
     response = await client.post(BASE, json=reg_payload)
     assert response.status_code == 201
-    data = response.json()
+    [data] = response.json()
     assert data["user_id"] == user_id
     assert data["event_instance_id"] == event_id
     assert data["status"] == "waitlist"
@@ -134,11 +157,9 @@ async def test_create_registration_returns_201(client):
 async def test_get_registrations_returns_200(client):
     user_response = await client.post("/users/", json={"email": "volunteer2@example.com"})
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
-    await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
-    )
+    await client.post(BASE, json={"user_ids": [user_id], "event_instance_id": event_id})
 
     response = await client.get(BASE)
     assert response.status_code == 200
@@ -150,12 +171,12 @@ async def test_get_registrations_returns_200(client):
 async def test_get_registration_by_id_returns_200(client):
     user_response = await client.post("/users/", json={"email": "volunteer3@example.com"})
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
     create_resp = await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+        BASE, json={"user_ids": [user_id], "event_instance_id": event_id}
     )
-    registration_id = create_resp.json()["id"]
+    registration_id = create_resp.json()[0]["id"]
 
     response = await client.get(f"{BASE}{registration_id}")
     assert response.status_code == 200
@@ -170,12 +191,12 @@ async def test_get_nonexistent_registration_returns_404(client):
 async def test_update_registration_returns_200(client):
     user_response = await client.post("/users/", json={"email": "volunteer4@example.com"})
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
     create_resp = await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+        BASE, json={"user_ids": [user_id], "event_instance_id": event_id}
     )
-    registration_id = create_resp.json()["id"]
+    registration_id = create_resp.json()[0]["id"]
 
     response = await client.patch(
         f"{BASE}{registration_id}", json={"status": "accepted", "is_late_cancellation": True}
@@ -190,12 +211,12 @@ async def test_update_registration_returns_200(client):
 async def test_update_registration_status_to_cancelled(client):
     user_response = await client.post("/users/", json={"email": "volunteer5@example.com"})
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
     create_resp = await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+        BASE, json={"user_ids": [user_id], "event_instance_id": event_id}
     )
-    registration_id = create_resp.json()["id"]
+    registration_id = create_resp.json()[0]["id"]
 
     # Waitlist -> Accepted
     accept_resp = await client.patch(f"{BASE}{registration_id}", json={"status": "accepted"})
@@ -220,12 +241,12 @@ async def test_update_nonexistent_registration_returns_404(client):
 async def test_delete_registration_success(client):
     user_response = await client.post("/users/", json={"email": "volunteer_del@example.com"})
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
     create_resp = await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+        BASE, json={"user_ids": [user_id], "event_instance_id": event_id}
     )
-    registration_id = create_resp.json()["id"]
+    registration_id = create_resp.json()[0]["id"]
 
     # Delete registration
     del_resp = await client.delete(f"{BASE}{registration_id}")
@@ -247,19 +268,14 @@ async def test_get_registrations_filtering(client):
     user_resp2 = await client.post("/users/", json={"email": "filter2@example.com"})
     user_id2 = user_resp2.json()["id"]
 
-    event_id1 = str(uuid.uuid4())
-    event_id2 = str(uuid.uuid4())
+    event_id1 = await create_event(client, max_attendees=1, max_waitlist=1)
+    event_id2 = await create_event(client)
 
-    # Create registrations
-    await client.post(
-        BASE, json={"user_id": user_id1, "event_instance_id": event_id1, "status": "waitlist"}
-    )
-    await client.post(
-        BASE, json={"user_id": user_id1, "event_instance_id": event_id2, "status": "accepted"}
-    )
-    await client.post(
-        BASE, json={"user_id": user_id2, "event_instance_id": event_id1, "status": "cancelled"}
-    )
+    # User 2 takes event 1's only spot, user 1 is waitlisted, then user 2 cancels
+    taken = await client.post(BASE, json={"user_ids": [user_id2], "event_instance_id": event_id1})
+    await client.post(BASE, json={"user_ids": [user_id1], "event_instance_id": event_id1})
+    await client.post(BASE, json={"user_ids": [user_id1], "event_instance_id": event_id2})
+    await client.patch(f"{BASE}{taken.json()[0]['id']}", json={"status": "cancelled"})
 
     # Filter by user_id
     resp_user = await client.get(f"{BASE}?user_id={user_id1}")
@@ -296,12 +312,12 @@ async def test_status_transition_constraints(client):
         "/users/", json={"email": "volunteer_transitions@example.com"}
     )
     user_id = user_response.json()["id"]
-    event_id = str(uuid.uuid4())
+    event_id = await create_full_event(client)
 
     create_resp = await client.post(
-        BASE, json={"user_id": user_id, "event_instance_id": event_id, "status": "waitlist"}
+        BASE, json={"user_ids": [user_id], "event_instance_id": event_id}
     )
-    registration_id = create_resp.json()["id"]
+    registration_id = create_resp.json()[0]["id"]
 
     # 1. Waitlist -> Cancelled is prohibited
     resp1 = await client.patch(f"{BASE}{registration_id}", json={"status": "cancelled"})

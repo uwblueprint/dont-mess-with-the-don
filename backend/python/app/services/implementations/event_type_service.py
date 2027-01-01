@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from app.models.event_type import EventType, EventTypeCreate, EventTypeUpdate
 from app.services.interfaces.event_type_service import IEventTypeService
+from app.utilities.registration_window import check_default_window
 
 
 class EventTypeService(IEventTypeService):
@@ -71,8 +72,20 @@ class EventTypeService(IEventTypeService):
             if "notification_body" in event_type_data.model_fields_set:
                 body = event_type_data.notification_body
                 update_data["notification_body"] = (body.strip() or None) if body else None
+            for field in (
+                "max_children",
+                "registration_opens_hours_before",
+                "registration_closes_hours_before",
+            ):
+                if field in event_type_data.model_fields_set:
+                    update_data[field] = getattr(event_type_data, field)
             for field, value in update_data.items():
                 setattr(event_type, field, value)
+            check_default_window(
+                event_type.registration_type,
+                event_type.registration_opens_hours_before,
+                event_type.registration_closes_hours_before,
+            )
 
             await session.commit()
             await session.refresh(event_type)

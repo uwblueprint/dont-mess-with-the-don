@@ -1,11 +1,12 @@
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.dependencies.auth import get_current_user
-from app.models.enum import UserRole
+from app.models.enum import RegistrationStatusEnum, UserRole
+from app.models.registration import Registration
 from app.models.user import User
 from app.services.implementations.check_in_service import toronto_now
 
@@ -40,12 +41,23 @@ async def create_event(client, start: datetime, end: datetime | None = None) -> 
     return event_id, token
 
 
-async def register(client, user_id: int, event_id: str, status: str = "accepted") -> None:
+async def register(client, user_id: int, event_id: str) -> None:
     response = await client.post(
-        "/registrations/",
-        json={"user_id": user_id, "event_instance_id": event_id, "status": status},
+        "/registrations/", json={"user_ids": [user_id], "event_instance_id": event_id}
     )
     assert response.status_code == 201, response.text
+
+
+async def add_registration(client_session, user_id: int, event_id: str, status: str) -> None:
+    """Insert a row directly, for statuses and past events that can't be requested"""
+    client_session.add(
+        Registration(
+            user_id=user_id,
+            event_instance_id=UUID(event_id),
+            status=RegistrationStatusEnum(status),
+        )
+    )
+    await client_session.commit()
 
 
 def act_as(app, user: dict, role: UserRole = UserRole.ATTENDEE) -> None:
@@ -91,7 +103,9 @@ async def test_get_check_in_requires_login(app, client, open_event):
     assert response.status_code == 401
 
 
-async def test_get_check_in_lists_caller_and_children_with_statuses(app, client, open_event):
+async def test_get_check_in_lists_caller_and_children_with_statuses(
+    app, client, client_session, open_event
+):
     event_id, token = open_event
     parent = await create_user(client, email="parent@example.com", first_name="Pat")
     waitlisted_child = await create_user(
@@ -104,10 +118,10 @@ async def test_get_check_in_lists_caller_and_children_with_statuses(app, client,
         client, profile_type="child", guardian_id=parent["id"], first_name="Nora"
     )
     stranger = await create_user(client, email="stranger@example.com")
-    await register(client, parent["id"], event_id, "accepted")
-    await register(client, waitlisted_child["id"], event_id, "waitlist")
-    await register(client, cancelled_child["id"], event_id, "cancelled")
-    await register(client, stranger["id"], event_id, "accepted")
+    await register(client, parent["id"], event_id)
+    await register(client, stranger["id"], event_id)
+    await add_registration(client_session, waitlisted_child["id"], event_id, "waitlist")
+    await add_registration(client_session, cancelled_child["id"], event_id, "cancelled")
     act_as(app, parent)
 
     response = await client.get(f"/events/{event_id}/check-in", params={"token": token})
@@ -248,11 +262,11 @@ async def test_post_check_in_14_minutes_before_start_checks_in(app, client):
     assert results(response) == [(user["id"], "checked_in")]
 
 
-async def test_post_check_in_after_end_returns_409_closed(app, client):
+async def test_post_check_in_after_end_returns_409_closed(app, client, client_session):
     start = toronto_now() - timedelta(hours=3)
     event_id, token = await create_event(client, start, end=start + timedelta(hours=2))
     user = await create_user(client, email="too_late@example.com")
-    await register(client, user["id"], event_id)
+    await add_registration(client_session, user["id"], event_id, "accepted")
     act_as(app, user)
 
     response = await check_in(client, event_id, token)
@@ -282,12 +296,12 @@ async def test_post_check_in_without_user_ids_checks_in_caller(
     [(None, "not_registered"), ("waitlist", "waitlisted"), ("cancelled", "cancelled")],
 )
 async def test_post_check_in_without_accepted_registration(
-    app, client, open_event, admin_override, registration_status, expected
+    app, client, client_session, open_event, admin_override, registration_status, expected
 ):
     event_id, token = open_event
     user = await create_user(client, email="not_accepted@example.com")
     if registration_status is not None:
-        await register(client, user["id"], event_id, registration_status)
+        await add_registration(client_session, user["id"], event_id, registration_status)
     act_as(app, user)
 
     response = await check_in(client, event_id, token)

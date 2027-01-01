@@ -7,10 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies.auth import ensure_can_act_for, get_current_user, require_admin
 from app.dependencies.services import get_registration_service
 from app.models import get_session
-from app.models.enum import RegistrationStatusEnum
+from app.models.enum import RegistrationStatusEnum, UserRole
 from app.models.registration import RegistrationCreate, RegistrationRead, RegistrationUpdate
 from app.models.user import User
-from app.services.implementations.registration_service import RegistrationService
+from app.services.implementations.check_in_service import EventNotFoundError
+from app.services.implementations.registration_service import (
+    RegistrationService,
+    SignUpRefusedError,
+    UserNotFoundError,
+)
 
 router = APIRouter(prefix="/registrations", tags=["registrations"])
 
@@ -66,18 +71,25 @@ async def get_registration(
     return RegistrationRead.model_validate(registration)
 
 
-@router.post("/", response_model=RegistrationRead, status_code=http_status.HTTP_201_CREATED)
-async def create_registration(
+@router.post("/", response_model=list[RegistrationRead], status_code=http_status.HTTP_201_CREATED)
+async def create_registrations(
     registration: RegistrationCreate,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     registration_service: RegistrationService = Depends(get_registration_service),
-) -> RegistrationRead:
-    """Create a new registration for yourself or your child (admins: for anyone)"""
-    await ensure_can_act_for(session, current_user, registration.user_id)
+) -> list[RegistrationRead]:
+    """Sign up yourself and/or your children (admins: any one family), all or nobody"""
+    for user_id in registration.user_ids:
+        await ensure_can_act_for(session, current_user, user_id)
     try:
-        created_registration = await registration_service.create_registration(session, registration)
-        return RegistrationRead.model_validate(created_registration)
+        registrations = await registration_service.create_registrations(
+            session, registration, by_admin=current_user.role == UserRole.ADMIN
+        )
+        return [RegistrationRead.model_validate(reg) for reg in registrations]
+    except (EventNotFoundError, UserNotFoundError) as e:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except SignUpRefusedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -117,6 +117,15 @@ async def client(app, fake_storage):
 
 
 @pytest_asyncio.fixture
+async def client_session(app, client):
+    """A session on the database `client` uses, for rows the API can't create."""
+    # Keep the generator referenced (yield, not return) so the session stays open
+    session_gen = app.dependency_overrides[get_session]()
+    yield await session_gen.__anext__()
+    await session_gen.aclose()
+
+
+@pytest_asyncio.fixture
 async def db_session():
     """A session on a fresh in-memory SQLite database, for testing services directly."""
     from app.models import register_models
@@ -177,9 +186,12 @@ def make_registration(db_session):
         user: User,
         event: Event,
         status: RegistrationStatusEnum = RegistrationStatusEnum.ACCEPTED,
+        **fields,
     ) -> Registration:
         assert user.id is not None
-        registration = Registration(user_id=user.id, event_instance_id=event.id, status=status)
+        registration = Registration(
+            user_id=user.id, event_instance_id=event.id, status=status, **fields
+        )
         db_session.add(registration)
         await db_session.flush()
         return registration

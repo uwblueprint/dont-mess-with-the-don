@@ -1,11 +1,15 @@
+from typing import Self
 from uuid import UUID, uuid4
 
-from pydantic import field_validator
-from sqlalchemy import Text, UniqueConstraint
+from pydantic import field_validator, model_validator
+from sqlalchemy import Enum, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
+from app.utilities.registration_window import check_default_window
+
 from .base import BaseModel
+from .enum import EventRegistrationTypeEnum, SignUpModeEnum
 from .form import validate_form_json
 from .object_key import ObjectKey
 
@@ -22,6 +26,32 @@ class EventTypeBase(SQLModel):
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
     notification_body: str | None = Field(default=None, sa_type=Text)
     form_json: dict = Field(default_factory=dict, sa_column=Column(JSONB))
+    registration_type: EventRegistrationTypeEnum = Field(
+        default=EventRegistrationTypeEnum.AUTO_APPROVE,
+        sa_column=Column(
+            Enum(
+                EventRegistrationTypeEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="eventregistrationtypeenum",
+            ),
+            nullable=False,
+        ),
+    )
+    max_waitlist: int = Field(default=0, ge=0)
+    sign_up_mode: SignUpModeEnum = Field(
+        default=SignUpModeEnum.GROUP,
+        sa_column=Column(
+            Enum(
+                SignUpModeEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="signupmodeenum",
+            ),
+            nullable=False,
+        ),
+    )
+    max_children: int | None = Field(default=None, ge=1)
+    registration_opens_hours_before: int | None = Field(default=None, ge=0)
+    registration_closes_hours_before: int | None = Field(default=None, ge=0)
 
 
 class EventType(EventTypeBase, BaseModel, table=True):
@@ -40,6 +70,15 @@ class EventTypeCreate(EventTypeBase):
     @classmethod
     def _validate_form_json(cls, value: dict) -> dict:
         return validate_form_json(value) or {}
+
+    @model_validator(mode="after")
+    def _check_registration_window(self) -> Self:
+        check_default_window(
+            self.registration_type,
+            self.registration_opens_hours_before,
+            self.registration_closes_hours_before,
+        )
+        return self
 
 
 class EventTypeRead(EventTypeBase):
@@ -62,8 +101,21 @@ class EventTypeUpdate(SQLModel):
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
     notification_body: str | None = Field(default=None, sa_type=Text)
     form_json: dict | None = Field(default=None)
+    registration_type: EventRegistrationTypeEnum | None = Field(default=None)
+    max_waitlist: int | None = Field(default=None, ge=0)
+    sign_up_mode: SignUpModeEnum | None = Field(default=None)
+    max_children: int | None = Field(default=None, ge=1)
+    registration_opens_hours_before: int | None = Field(default=None, ge=0)
+    registration_closes_hours_before: int | None = Field(default=None, ge=0)
 
     @field_validator("form_json")
     @classmethod
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
+
+    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @classmethod
+    def reject_null_required_fields(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value

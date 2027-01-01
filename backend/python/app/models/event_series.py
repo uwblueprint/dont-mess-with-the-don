@@ -1,13 +1,16 @@
 from datetime import datetime, time
+from typing import Self
 from uuid import UUID, uuid4
 
 from dateutil.rrule import rrulestr
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from sqlalchemy import ARRAY, Enum, String
 from sqlmodel import Column, Field, SQLModel
 
+from app.utilities.registration_window import check_default_window
+
 from .base import BaseModel
-from .enum import EventRegistrationTypeEnum
+from .enum import EventRegistrationTypeEnum, SignUpModeEnum
 from .object_key import ObjectKey
 
 # Rules the recurring-event job can expand safely (see validate_recurrence)
@@ -46,6 +49,20 @@ class EventSeriesBase(SQLModel):
             nullable=False,
         ),
     )
+    sign_up_mode: SignUpModeEnum = Field(
+        default=SignUpModeEnum.GROUP,
+        sa_column=Column(
+            Enum(
+                SignUpModeEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="signupmodeenum",
+            ),
+            nullable=False,
+        ),
+    )
+    max_children: int | None = Field(default=None, ge=1)
+    registration_opens_hours_before: int | None = Field(default=None, ge=0)
+    registration_closes_hours_before: int | None = Field(default=None, ge=0)
 
     @field_validator("recurrence")
     @classmethod
@@ -89,7 +106,14 @@ class EventSeries(EventSeriesBase, BaseModel, table=True):
 class EventSeriesCreate(EventSeriesBase):
     """EventSeries creation request"""
 
-    pass
+    @model_validator(mode="after")
+    def _check_registration_window(self) -> Self:
+        check_default_window(
+            self.registration_type,
+            self.registration_opens_hours_before,
+            self.registration_closes_hours_before,
+        )
+        return self
 
 
 class EventSeriesRead(EventSeriesBase):
@@ -120,6 +144,10 @@ class EventSeriesUpdate(SQLModel):
     end_time: time | None = Field(default=None)
     notes: list[str] | None = Field(default=None)
     registration_type: EventRegistrationTypeEnum | None = Field(default=None)
+    sign_up_mode: SignUpModeEnum | None = Field(default=None)
+    max_children: int | None = Field(default=None, ge=1)
+    registration_opens_hours_before: int | None = Field(default=None, ge=0)
+    registration_closes_hours_before: int | None = Field(default=None, ge=0)
 
     @field_validator("recurrence")
     @classmethod
@@ -127,3 +155,10 @@ class EventSeriesUpdate(SQLModel):
         if value is None:
             return value
         return EventSeriesBase.validate_recurrence(value)
+
+    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @classmethod
+    def reject_null_required_fields(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value
