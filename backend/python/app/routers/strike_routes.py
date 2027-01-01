@@ -75,8 +75,8 @@ async def get_my_strikes(
     session: AsyncSession = Depends(get_session),
     strike_service: StrikeService = Depends(get_strike_service),
 ) -> list[StrikeWithUserRead]:
-    """The caller's own strikes and their children's, each labelled with the person's name"""
-    rows = await strike_service.list_for_user_and_children(session, current_user)
+    """The caller's strikes, including for their children, each labelled with the person's name"""
+    rows = await strike_service.list_for_user(session, current_user)
     now = toronto_now()
     return [
         StrikeWithUserRead(

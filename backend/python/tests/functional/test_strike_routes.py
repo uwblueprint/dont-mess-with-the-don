@@ -1,13 +1,19 @@
+import logging
 from datetime import datetime, timedelta
+from uuid import UUID
 
 import pytest
 from dateutil.relativedelta import relativedelta
 
 from app.config import settings
 from app.dependencies.auth import get_current_user
-from app.models.enum import UserRole
+from app.models import get_session
+from app.models.enum import StrikeReasonEnum, UserRole
+from app.models.event import Event
+from app.models.registration import Registration
 from app.models.user import User
 from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.strike_service import StrikeService
 
 # Every test starts logged in as the conftest's fake admin (id 0); `act_as` switches user.
 
@@ -73,7 +79,8 @@ async def test_admin_gives_a_manual_strike_for_an_event(client):
     assert strike["note"] == "Was rude"
     assert strike["issued_by"] == 0
     assert strike["active"] is True
-    assert datetime.fromisoformat(strike["expires_at"]) == datetime(2027, 6, 15, 10, 0)
+    created_at = datetime.fromisoformat(strike["created_at"])
+    assert datetime.fromisoformat(strike["expires_at"]) == created_at + relativedelta(months=6)
 
 
 async def test_manual_strike_without_event_expires_six_months_after_creation(client):
@@ -85,6 +92,21 @@ async def test_manual_strike_without_event_expires_six_months_after_creation(cli
     created_at = datetime.fromisoformat(strike["created_at"])
     assert before <= created_at <= toronto_now()
     assert datetime.fromisoformat(strike["expires_at"]) == created_at + relativedelta(months=6)
+
+
+async def test_manual_strike_for_a_child_goes_to_the_guardian(app, client):
+    parent = await create_user(client, email="guardian@example.com", first_name="Pat")
+    child = await create_user(
+        client, profile_type="child", guardian_id=parent["id"], first_name="Kim"
+    )
+
+    strike = await give_strike(client, child["id"])
+
+    assert strike["user_id"] == parent["id"]
+    act_as(app, parent)
+    [mine] = (await client.get("/users/me/strikes")).json()
+    # Nothing ties a manual strike to the child, so it shows the guardian's name
+    assert (mine["id"], mine["first_name"]) == (strike["id"], "Pat")
 
 
 @pytest.mark.parametrize("body", [{"note": ""}, {}], ids=["empty-note", "no-note"])
@@ -246,14 +268,10 @@ async def test_revoking_requires_login(app, client):
 # --- GET /users/me/strikes ---
 
 
-async def test_my_strikes_include_my_children_labelled_by_name(app, client):
+async def test_my_strikes_are_only_mine_labelled_by_name(app, client):
     parent = await create_user(client, email="mine@example.com", first_name="Pat", last_name="Lee")
-    child = await create_user(
-        client, profile_type="child", guardian_id=parent["id"], first_name="Kim", last_name="Lee"
-    )
     stranger = await create_user(client, email="not_mine@example.com", first_name="Sam")
     own = await give_strike(client, parent["id"], note="Missed cleanup")
-    childs = await give_strike(client, child["id"], note="Missed hockey")
     await give_strike(client, stranger["id"], note="Not visible to Pat")
     await client.post(f"/strikes/{own['id']}/revoke", json={"reason": "Excused"})
     act_as(app, parent)
@@ -261,15 +279,37 @@ async def test_my_strikes_include_my_children_labelled_by_name(app, client):
     response = await client.get("/users/me/strikes")
 
     assert response.status_code == 200
-    strikes = {s["id"]: s for s in response.json()}
-    assert set(strikes) == {own["id"], childs["id"]}
-    assert (strikes[own["id"]]["first_name"], strikes[own["id"]]["last_name"]) == ("Pat", "Lee")
-    assert strikes[own["id"]]["active"] is False
-    assert (strikes[childs["id"]]["first_name"], strikes[childs["id"]]["user_id"]) == (
-        "Kim",
-        child["id"],
+    [strike] = response.json()
+    assert strike["id"] == own["id"]
+    assert (strike["first_name"], strike["last_name"]) == ("Pat", "Lee")
+    assert strike["active"] is False
+
+
+async def test_my_strikes_name_the_child_who_missed(app, client):
+    parent = await create_user(client, email="mine@example.com", first_name="Pat", last_name="Lee")
+    child = await create_user(
+        client, profile_type="child", guardian_id=parent["id"], first_name="Kim", last_name="Lee"
     )
-    assert strikes[childs["id"]]["active"] is True
+    event_id = UUID((await create_event(client, datetime(2026, 12, 15, 10, 0)))["id"])
+    async for session in app.dependency_overrides[get_session]():
+        event = await session.get(Event, event_id)
+        assert event is not None
+        registration = Registration(user_id=child["id"], event_instance_id=event_id)
+        session.add(registration)
+        await session.flush()
+        await StrikeService(logging.getLogger("test")).add_registration_strike(
+            session, registration, event, StrikeReasonEnum.NO_SHOW, now=toronto_now()
+        )
+        await session.commit()
+    act_as(app, parent)
+
+    response = await client.get("/users/me/strikes")
+
+    assert response.status_code == 200
+    [strike] = response.json()
+    assert strike["user_id"] == parent["id"]
+    assert (strike["first_name"], strike["last_name"]) == ("Kim", "Lee")
+    assert strike["active"] is True
 
 
 async def test_my_strikes_are_empty_without_any(app, client):

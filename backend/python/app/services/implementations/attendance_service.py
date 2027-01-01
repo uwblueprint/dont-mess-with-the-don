@@ -97,7 +97,10 @@ class AttendanceService(IAttendanceService):
         return list(result.scalars().all())
 
     async def delete_attendance(self, session: AsyncSession, attendance_id: int) -> bool:
-        """Delete attendance by ID"""
+        """Delete attendance by ID.
+
+        If recording it revoked a no-show strike, the strike is restored in the same transaction.
+        """
         try:
             attendance = await self.get_attendance(session, attendance_id)
 
@@ -105,6 +108,16 @@ class AttendanceService(IAttendanceService):
                 self.logger.warning(f"Attendance with id {attendance_id} not found")
                 return False
 
+            if attendance.attended_at is not None:
+                restored = await self.strike_service.restore_no_show_strike(
+                    session, attendance.user_id, attendance.event_instance_id
+                )
+                if restored is not None:
+                    self.logger.info(
+                        f"Restored no-show strike {restored.id}: attendance deleted for "
+                        f"user_id={attendance.user_id}, "
+                        f"event_instance_id={attendance.event_instance_id}"
+                    )
             await session.delete(attendance)
             await session.commit()
             return True

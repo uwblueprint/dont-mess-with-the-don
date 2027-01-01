@@ -49,10 +49,10 @@ async def test_registration_strike_is_for_the_registered_person(
     )
     assert strike.reason == StrikeReasonEnum.NO_SHOW
     assert strike.issued_by is None
-    assert strike.expires_at == datetime(2027, 6, 15, 10)
+    assert strike.expires_at == datetime(2027, 6, 1, 9, 0)
 
 
-async def test_child_strike_goes_to_the_child_not_the_guardian(
+async def test_child_strike_goes_to_the_guardian(
     db_session, service, make_user, make_event, make_registration
 ):
     guardian = await make_user()
@@ -65,7 +65,8 @@ async def test_child_strike_goes_to_the_child_not_the_guardian(
     )
 
     assert strike is not None
-    assert strike.user_id == child.id
+    assert strike.user_id == guardian.id
+    assert strike.registration_id == registration.id
 
 
 async def test_second_strike_for_same_registration_is_skipped(
@@ -114,17 +115,25 @@ async def test_strike_stops_counting_the_moment_it_expires(
     assert await service.count_active_strikes(db_session, user.id, now=NOW) == 0
 
 
-async def test_siblings_strikes_are_counted_separately(db_session, service, make_user, make_strike):
+async def test_a_familys_strikes_count_together(
+    db_session, service, make_user, make_event, make_registration
+):
+    stranger = await make_user()
     guardian = await make_user()
     first_child = await make_user(email=None, profile_type="child", guardian_id=guardian.id)
     second_child = await make_user(email=None, profile_type="child", guardian_id=guardian.id)
-    await make_strike(first_child, expires_at=datetime(2027, 1, 1))
-    await make_strike(second_child, expires_at=datetime(2027, 1, 1))
+    event = await make_event(start=datetime(2026, 12, 15, 10))
+    for child in (first_child, second_child):
+        registration = await make_registration(child, event)
+        await service.add_registration_strike(
+            db_session, registration, event, StrikeReasonEnum.NO_SHOW, now=NOW
+        )
     await db_session.commit()
 
-    assert await service.count_active_strikes(db_session, first_child.id, now=NOW) == 1
-    assert await service.count_active_strikes(db_session, second_child.id, now=NOW) == 1
-    assert await service.count_active_strikes(db_session, guardian.id, now=NOW) == 0
+    assert await service.count_active_strikes_for(
+        db_session, [guardian.id, first_child.id, second_child.id, stranger.id], now=NOW
+    ) == {guardian.id: 2, first_child.id: 2, second_child.id: 2, stranger.id: 0}
+    assert await service.count_active_strikes(db_session, first_child.id, now=NOW) == 2
 
 
 # --- requires_confirmation ---

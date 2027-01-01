@@ -59,8 +59,28 @@ async def test_no_show_strike_after_the_grace_period(db_session, service, regist
     assert strike.reason == StrikeReasonEnum.NO_SHOW
     assert (strike.user_id, strike.registration_id) == (registration.user_id, registration.id)
     assert strike.issued_by is None
-    # Event started 2026-12-01 16:59, so the strike expires 6 months later
-    assert strike.expires_at == datetime(2027, 6, 1, 16, 59)
+    # Given at NOW (2026-12-01 20:00), so the strike expires 6 months later
+    assert strike.expires_at == datetime(2027, 6, 1, 20, 0)
+
+
+async def test_two_children_missing_gives_the_guardian_two_strikes(
+    db_session, service, make_user, make_event, make_registration
+):
+    guardian = await make_user()
+    event = await make_event(start=NOW - timedelta(hours=4))
+    registrations = [
+        await make_registration(
+            await make_user(email=None, profile_type="child", guardian_id=guardian.id), event
+        )
+        for _ in range(2)
+    ]
+    await db_session.commit()
+
+    assert await service.issue_no_show_strikes(db_session, now=NOW) == 2
+
+    strikes = await _strikes(db_session)
+    assert [strike.user_id for strike in strikes] == [guardian.id, guardian.id]
+    assert {strike.registration_id for strike in strikes} == {r.id for r in registrations}
 
 
 async def test_no_strike_during_the_grace_period(db_session, service, registration_for_event):

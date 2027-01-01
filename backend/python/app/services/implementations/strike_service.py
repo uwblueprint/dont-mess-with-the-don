@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import exists, func, or_
+from sqlalchemy import and_, exists, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
@@ -36,14 +36,12 @@ class StrikeAlreadyRevokedError(ValueError):
     """The strike was already revoked."""
 
 
-def strike_expires_at(event_start: datetime | None, created_at: datetime | None) -> datetime:
-    """When a strike expires: a set number of months after the event's start.
+def strike_expires_at(given_at: datetime) -> datetime:
+    """When a strike expires: a set number of months after it was given.
 
-    A manual strike with no event expires that long after it was created. Month ends
-    clamp (Aug 31 + 6 months is Feb 28).
+    Month ends clamp (Aug 31 + 6 months is Feb 28).
     """
-    base = event_start or created_at or toronto_now()
-    return base + relativedelta(months=settings.strike_expiry_months)
+    return given_at + relativedelta(months=settings.strike_expiry_months)
 
 
 class StrikeService:
@@ -51,6 +49,11 @@ class StrikeService:
 
     def __init__(self, logger: logging.Logger):
         self.logger = logger
+
+    async def account_holder_id(self, session: AsyncSession, user_id: int) -> int:
+        """Who this person's strikes go to: a child's guardian, or the person themselves."""
+        result = await session.execute(select(User.guardian_id).where(User.id == user_id))
+        return result.scalar_one_or_none() or user_id
 
     async def add_registration_strike(
         self,
@@ -68,9 +71,8 @@ class StrikeService:
         return await self._stage_registration_strike(
             session,
             registration_id=registration.id,
-            user_id=registration.user_id,
+            user_id=await self.account_holder_id(session, registration.user_id),
             event_id=event.id,
-            event_start=event.start_datetime,
             reason=reason,
             now=now,
         )
@@ -82,7 +84,6 @@ class StrikeService:
         registration_id: int,
         user_id: int,
         event_id: UUID,
-        event_start: datetime,
         reason: StrikeReasonEnum,
         now: datetime,
     ) -> Strike | None:
@@ -99,7 +100,7 @@ class StrikeService:
             registration_id=registration_id,
             reason=reason,
             created_at=now,
-            expires_at=strike_expires_at(event_start, now),
+            expires_at=strike_expires_at(now),
         )
         session.add(strike)
         return strike
@@ -107,15 +108,29 @@ class StrikeService:
     async def count_active_strikes(
         self, session: AsyncSession, user_id: int, now: datetime | None = None
     ) -> int:
-        """Strikes for this one person that aren't revoked and haven't expired."""
+        """This person's strikes (the guardian's, for a child) that aren't revoked or expired."""
+        return (await self.count_active_strikes_for(session, [user_id], now))[user_id]
+
+    async def count_active_strikes_for(
+        self, session: AsyncSession, user_ids: list[int], now: datetime | None = None
+    ) -> dict[int, int]:
+        """Like count_active_strikes, for many people in one query. Every id is in the result."""
         now = now or toronto_now()
-        statement = select(func.count(col(Strike.id))).where(
-            Strike.user_id == user_id,
-            col(Strike.revoked_at).is_(None),
-            col(Strike.expires_at) > now,
+        statement = (
+            select(col(User.id), func.count(col(Strike.id)))
+            .join(
+                Strike,
+                and_(
+                    col(Strike.user_id) == func.coalesce(col(User.guardian_id), col(User.id)),
+                    col(Strike.revoked_at).is_(None),
+                    col(Strike.expires_at) > now,
+                ),
+            )
+            .where(col(User.id).in_(user_ids))
+            .group_by(col(User.id))
         )
-        result = await session.execute(statement)
-        return result.scalar_one()
+        counts = {user_id: count for user_id, count in (await session.execute(statement)).all()}
+        return {user_id: counts.get(user_id, 0) for user_id in user_ids}
 
     async def requires_confirmation(
         self, session: AsyncSession, user_id: int, now: datetime | None = None
@@ -151,11 +166,11 @@ class StrikeService:
         statement = (
             select(
                 col(Registration.id),
-                col(Registration.user_id),
+                func.coalesce(col(User.guardian_id), col(User.id)),
                 col(Event.id),
-                col(Event.start_datetime),
             )
             .join(Event, col(Event.id) == col(Registration.event_instance_id))
+            .join(User, col(User.id) == col(Registration.user_id))
             .where(
                 Registration.status == RegistrationStatusEnum.ACCEPTED,
                 Event.event_status != "cancelled",
@@ -168,13 +183,12 @@ class StrikeService:
         rows = (await session.execute(statement)).all()
 
         issued = 0
-        for registration_id, user_id, event_id, event_start in rows:
+        for registration_id, user_id, event_id in rows:
             strike = await self._stage_registration_strike(
                 session,
                 registration_id=registration_id,
                 user_id=user_id,
                 event_id=event_id,
-                event_start=event_start,
                 reason=StrikeReasonEnum.NO_SHOW,
                 now=now,
             )
@@ -191,25 +205,24 @@ class StrikeService:
     async def create_manual_strike(
         self, session: AsyncSession, data: StrikeCreate, issued_by: int, now: datetime | None = None
     ) -> Strike:
-        """Give a strike by hand. It isn't tied to a registration."""
+        """Give a strike by hand, to the guardian if it's for a child.
+
+        It isn't tied to a registration.
+        """
         now = now or toronto_now()
         if await session.get(User, data.user_id) is None:
             raise StrikeTargetNotFoundError(f"User {data.user_id} does not exist")
-        event_start = None
-        if data.event_id is not None:
-            event = await session.get(Event, data.event_id)
-            if event is None:
-                raise StrikeTargetNotFoundError(f"Event {data.event_id} does not exist")
-            event_start = event.start_datetime
+        if data.event_id is not None and await session.get(Event, data.event_id) is None:
+            raise StrikeTargetNotFoundError(f"Event {data.event_id} does not exist")
 
         strike = Strike(
-            user_id=data.user_id,
+            user_id=await self.account_holder_id(session, data.user_id),
             event_id=data.event_id,
             reason=StrikeReasonEnum.MANUAL,
             note=data.note,
             issued_by=issued_by,
             created_at=now,
-            expires_at=strike_expires_at(event_start, now),
+            expires_at=strike_expires_at(now),
         )
         session.add(strike)
         await session.commit()
@@ -286,14 +299,51 @@ class StrikeService:
         session.add(strike)
         return strike
 
-    async def list_for_user_and_children(
-        self, session: AsyncSession, user: User
-    ) -> list[tuple[Strike, User]]:
-        """The user's own strikes and their children's, newest first, with whose each is."""
+    async def restore_no_show_strike(
+        self,
+        session: AsyncSession,
+        user_id: int,
+        event_instance_id: UUID,
+        now: datetime | None = None,
+    ) -> Strike | None:
+        """Stage undoing revoke_no_show_strike_for_attendance; the strike keeps its expiry date.
+
+        The caller commits. Returns None if attendance didn't revoke a strike, such as when
+        an admin revoked it by hand.
+        """
+        statement = (
+            select(Strike)
+            .join(Registration, col(Registration.id) == col(Strike.registration_id))
+            .where(
+                Registration.user_id == user_id,
+                Registration.event_instance_id == event_instance_id,
+                Strike.reason == StrikeReasonEnum.NO_SHOW,
+                Strike.revoke_reason == ATTENDANCE_CORRECTED,
+            )
+        )
+        strike = (await session.execute(statement)).scalars().first()
+        if strike is None:
+            return None
+
+        strike.revoked_at = None
+        strike.revoked_by = None
+        strike.revoke_reason = None
+        strike.updated_at = now or toronto_now()
+        session.add(strike)
+        return strike
+
+    async def list_for_user(self, session: AsyncSession, user: User) -> list[tuple[Strike, User]]:
+        """The user's strikes, newest first, each with the person who was registered.
+
+        A strike that isn't tied to a registration comes with the user.
+        """
         statement = (
             select(Strike, User)
-            .join(User, col(User.id) == col(Strike.user_id))
-            .where(or_(col(User.id) == user.id, col(User.guardian_id) == user.id))
+            .outerjoin(Registration, col(Registration.id) == col(Strike.registration_id))
+            .join(
+                User, col(User.id) == func.coalesce(col(Registration.user_id), col(Strike.user_id))
+            )
+            .where(Strike.user_id == user.id)
             .order_by(col(Strike.created_at).desc())
         )
         result = await session.execute(statement)

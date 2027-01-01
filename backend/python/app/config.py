@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     strike_no_show_grace_minutes: int = Field(default=60)
     # Cancelling less than this many hours before an event's start gives a strike
     strike_late_cancellation_hours: int = Field(default=48)
-    # Strikes expire this many months after the event's start
+    # Strikes expire this many months after they're given
     strike_expiry_months: int = Field(default=6)
     # Only events ending at or after this time can give no-show strikes. Unset means none do,
     # since attendance wasn't recorded before check-in existed.
