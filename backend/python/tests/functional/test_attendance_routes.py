@@ -26,6 +26,15 @@ async def test_create_attendance_returns_201(client):
     assert "id" in data
 
 
+async def test_attended_at_with_z_is_toronto_time(client):
+    payload = await create_attendance_payload(client, "attendance_z@example.com")
+
+    response = await client.post(BASE, json={**payload, "attended_at": "2027-06-01T14:00:00Z"})
+
+    assert response.status_code == 201
+    assert response.json()["attended_at"] == "2027-06-01T10:00:00"
+
+
 async def test_duplicate_attendance_returns_409(client):
     payload = await create_attendance_payload(client, "attendance_duplicate@example.com")
 
