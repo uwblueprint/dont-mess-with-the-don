@@ -8,7 +8,7 @@ from app.dependencies.auth import get_current_user
 from app.models.enum import RegistrationStatusEnum, UserRole
 from app.models.registration import Registration
 from app.models.user import User
-from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.check_in_service import CheckInService, toronto_now
 
 # Every test starts logged in as the conftest's fake admin; `act_as` switches to another user.
 
@@ -19,7 +19,9 @@ async def create_user(client, **fields) -> dict:
     return response.json()
 
 
-async def create_event(client, start: datetime, end: datetime | None = None) -> tuple[str, str]:
+async def create_event(
+    client, start: datetime, end: datetime | None = None, **fields
+) -> tuple[str, str]:
     """Create an event and return (event_id, check_in_token)."""
     response = await client.post(
         "/events",
@@ -32,6 +34,7 @@ async def create_event(client, start: datetime, end: datetime | None = None) -> 
             "headline_image_key": "headline-images/event.jpg",
             "start_datetime": start.isoformat(),
             "end_datetime": (end or start + timedelta(hours=2)).isoformat(),
+            **fields,
         },
     )
     assert response.status_code == 201, response.text
@@ -415,3 +418,111 @@ async def test_existing_row_without_attended_at_gets_checked_in(
     rows = await attendance_rows(app, client, admin_override, event_id)
     assert len(rows) == 1
     assert rows[0]["attended_at"] is not None
+
+
+async def test_colliding_scan_does_not_stop_the_rest_of_the_family(
+    app, client, open_event, monkeypatch
+):
+    event_id, token = open_event
+    parent = await create_user(client, email="collision@example.com")
+    child = await create_user(client, profile_type="child", guardian_id=parent["id"])
+    family = [parent["id"], child["id"]]
+    for user_id in family:
+        await register(client, user_id, event_id)
+    act_as(app, parent)
+    await check_in(client, event_id, token)
+    # The second scan looks just before the first one saves, so its insert collides
+    real_get_attendance = CheckInService.get_attendance
+    lookups = 0
+
+    async def get_attendance_too_early(self, session, user_id, event_id):
+        nonlocal lookups
+        lookups += 1
+        if lookups == 1:
+            return None
+        return await real_get_attendance(self, session, user_id, event_id)
+
+    monkeypatch.setattr(CheckInService, "get_attendance", get_attendance_too_early)
+
+    response = await check_in(client, event_id, token, family)
+
+    assert response.status_code == 200
+    assert results(response) == [
+        (parent["id"], "already_checked_in"),
+        (child["id"], "checked_in"),
+    ]
+
+
+# --- Drop-in events ---
+
+
+@pytest.fixture
+async def open_drop_in(client) -> tuple[str, str]:
+    """A drop-in event whose check-in window is open, with room for one."""
+    return await create_event(
+        client,
+        toronto_now() + timedelta(minutes=10),
+        registration_type="dropin",
+        max_attendees=1,
+    )
+
+
+async def test_drop_in_has_no_registration_status(app, client, open_drop_in):
+    event_id, token = open_drop_in
+    parent = await create_user(client, email="drop_in@example.com")
+    child = await create_user(client, profile_type="child", guardian_id=parent["id"])
+    act_as(app, parent)
+    await check_in(client, event_id, token, [child["id"]])
+
+    response = await client.get(f"/events/{event_id}/check-in", params={"token": token})
+
+    assert response.status_code == 200
+    people = [
+        (p["user_id"], p["registration_status"], p["checked_in"]) for p in response.json()["people"]
+    ]
+    assert people == [(parent["id"], None, False), (child["id"], None, True)]
+
+
+async def test_drop_in_needs_no_registration_and_never_fills_up(
+    app, client, open_drop_in, admin_override
+):
+    event_id, token = open_drop_in
+    parent = await create_user(client, email="drop_in@example.com")
+    children = [
+        await create_user(client, profile_type="child", guardian_id=parent["id"]) for _ in range(2)
+    ]
+    family = [parent["id"], *[child["id"] for child in children]]
+    act_as(app, parent)
+
+    first = await check_in(client, event_id, token, family)
+    second = await check_in(client, event_id, token, family)
+
+    assert results(first) == [(user_id, "checked_in") for user_id in family]
+    assert results(second) == [(user_id, "already_checked_in") for user_id in family]
+    rows = await attendance_rows(app, client, admin_override, event_id)
+    assert sorted(row["user_id"] for row in rows) == family
+    assert all(row["attended_at"] is not None for row in rows)
+
+
+async def test_drop_in_still_needs_the_token_and_your_own_family(
+    app, client, open_drop_in, admin_override
+):
+    event_id, token = open_drop_in
+    user = await create_user(client, email="drop_in@example.com")
+    stranger = await create_user(client, email="stranger@example.com")
+    act_as(app, user)
+
+    assert (await check_in(client, event_id, "wrong")).status_code == 403
+    family_and_stranger = [user["id"], stranger["id"]]
+    assert (await check_in(client, event_id, token, family_and_stranger)).status_code == 403
+    assert await attendance_rows(app, client, admin_override, event_id) == []
+
+
+async def test_drop_in_check_in_opens_15_minutes_before(app, client):
+    event_id, token = await create_event(
+        client, toronto_now() + timedelta(minutes=16), registration_type="dropin"
+    )
+    user = await create_user(client, email="drop_in@example.com")
+    act_as(app, user)
+
+    assert (await check_in(client, event_id, token)).status_code == 409
