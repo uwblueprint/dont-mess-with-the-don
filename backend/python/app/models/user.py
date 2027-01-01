@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 from zoneinfo import ZoneInfo
 
-from pydantic import EmailStr, field_validator
+from pydantic import AfterValidator, EmailStr, field_validator
 from sqlalchemy import Column, Index, String, text
 from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, Relationship, SQLModel
@@ -13,6 +13,23 @@ from .object_key import ObjectKey
 
 # Younger people are registered by a parent or guardian instead
 MIN_SELF_SIGNUP_AGE = 16
+ADULT_AGE = 18
+
+
+def age_today(born: datetime) -> int:
+    today = datetime.now(ZoneInfo("America/Toronto")).date()
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def check_child_age(born: datetime) -> datetime:
+    if not 0 <= age_today(born) < ADULT_AGE:
+        raise ValueError(f"must be the birth date of a child under {ADULT_AGE}")
+    return born
+
+
+# A birth date is a calendar day, so a timezone is dropped without shifting the time
+BirthDate = Annotated[datetime, AfterValidator(lambda born: born.replace(tzinfo=None))]
+ChildBirthDate = Annotated[BirthDate, AfterValidator(check_child_age)]
 
 
 class UserBase(SQLModel):
@@ -35,7 +52,7 @@ class UserBase(SQLModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=255)
     last_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone_number: str | None = Field(default=None, max_length=255)
-    date_of_birth: datetime | None = Field(default=None)
+    date_of_birth: BirthDate | None = Field(default=None)
     gender: str | None = Field(default=None, max_length=255)
     address: str | None = Field(default=None, max_length=255)
     city: str | None = Field(default=None, max_length=255)
@@ -56,6 +73,7 @@ class UserBase(SQLModel):
     )
     region: str | None = Field(default=None, max_length=255)
     guardian_id: int | None = Field(default=None, foreign_key="users.id")
+    guardian_relationship: str | None = Field(default=None, max_length=255)
 
 
 class User(UserBase, BaseModel, table=True):
@@ -119,10 +137,11 @@ class UserUpdate(SQLModel):
     profile_type: UserProfileType | None = Field(default=None)
     region: str | None = Field(default=None, max_length=255)
     guardian_id: int | None = Field(default=None)
+    guardian_relationship: str | None = Field(default=None, max_length=255)
     first_name: str | None = Field(default=None, min_length=1, max_length=255)
     last_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone_number: str | None = Field(default=None, max_length=255)
-    date_of_birth: datetime | None = Field(default=None)
+    date_of_birth: BirthDate | None = Field(default=None)
     gender: str | None = Field(default=None, max_length=255)
     address: str | None = Field(default=None, max_length=255)
     city: str | None = Field(default=None, max_length=255)
@@ -135,7 +154,7 @@ class UserRegister(SQLModel):
 
     first_name: str = Field(min_length=1, max_length=255)
     last_name: str = Field(min_length=1, max_length=255)
-    date_of_birth: datetime
+    date_of_birth: BirthDate
     phone_number: str | None = Field(default=None, max_length=255)
     gender: str | None = Field(default=None, max_length=255)
     address: str | None = Field(default=None, max_length=255)
@@ -147,10 +166,7 @@ class UserRegister(SQLModel):
     @field_validator("date_of_birth")
     @classmethod
     def validate_old_enough(cls, v: datetime) -> datetime:
-        today = datetime.now(ZoneInfo("America/Toronto")).date()
-        born = v.date()
-        age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
-        if age < MIN_SELF_SIGNUP_AGE:
+        if age_today(v) < MIN_SELF_SIGNUP_AGE:
             raise ValueError(
                 f"must be {MIN_SELF_SIGNUP_AGE} or older to sign up; "
                 "a parent or guardian has to register you"
@@ -164,10 +180,35 @@ class UserSelfUpdate(SQLModel):
     first_name: str | None = Field(default=None, min_length=1, max_length=255)
     last_name: str | None = Field(default=None, min_length=1, max_length=255)
     phone_number: str | None = Field(default=None, max_length=255)
-    date_of_birth: datetime | None = Field(default=None)
+    date_of_birth: BirthDate | None = Field(default=None)
     gender: str | None = Field(default=None, max_length=255)
     address: str | None = Field(default=None, max_length=255)
     city: str | None = Field(default=None, max_length=255)
     province: str | None = Field(default=None, max_length=255)
     zip_code: str | None = Field(default=None, max_length=255)
     region: str | None = Field(default=None, max_length=255)
+
+
+class ChildCreate(UserSelfUpdate):
+    """POST /users/me/children request"""
+
+    first_name: str = Field(min_length=1, max_length=255)
+    last_name: str = Field(min_length=1, max_length=255)
+    date_of_birth: ChildBirthDate
+    guardian_relationship: str = Field(min_length=1, max_length=255)
+
+
+class ChildUpdate(UserSelfUpdate):
+    """PATCH /users/me/children/{child_id} request - all fields optional"""
+
+    date_of_birth: ChildBirthDate | None = Field(default=None)
+    guardian_relationship: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator(
+        "first_name", "last_name", "date_of_birth", "guardian_relationship", mode="before"
+    )
+    @classmethod
+    def reject_null_required_fields(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value
