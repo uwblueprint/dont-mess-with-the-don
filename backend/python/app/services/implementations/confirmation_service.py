@@ -1,10 +1,13 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
+from sqlalchemy import ColumnElement, exists
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
+from app.models.attendance import Attendance
 from app.models.confirmation import ConfirmationEventRead, ConfirmationRead
 from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import (
@@ -17,11 +20,21 @@ from app.models.enum import (
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.user import User
-from app.services.implementations.confirmation_request_service import ConfirmationRequestService
+from app.services.implementations.confirmation_request_service import (
+    ConfirmationRequestService,
+    unanswered,
+)
+from app.services.implementations.strike_service import (
+    STRIKES_REQUIRING_CONFIRMATION,
+    StrikeService,
+)
 from app.services.implementations.waitlist_service import WaitlistService
 from app.utilities.publishing import UNPUBLISHED
 from app.utilities.shown_status import shown_status
 from app.utilities.spots import lock_event
+
+# How long before an event people with strikes are asked
+ASK_WITHIN = timedelta(hours=72)
 
 # One person in a group, with their confirmation request and first name
 Member = tuple[Registration, ConfirmationRequest | None, str | None]
@@ -43,10 +56,12 @@ class AnswerRefusedError(ValueError):
 
 
 class ConfirmationService:
-    """Shows a group what they have to confirm, and takes their answer"""
+    """Asks groups to confirm, takes their answers, and frees the spots of those who don't"""
 
     def __init__(self, logger: logging.Logger):
+        self.logger = logger
         self.confirmation_request_service = ConfirmationRequestService(logger)
+        self.strike_service = StrikeService(logger)
         self.waitlist_service = WaitlistService(logger)
 
     async def get_confirmation(
@@ -81,7 +96,7 @@ class ConfirmationService:
             event, members = await self._get_group(session, group_id, lock=True)
             state = _state(event, members, now)
             if state == ConfirmationStateEnum.NEEDS_CONFIRMATION:
-                _cancel_unanswered(event, members, ConfirmationRequestStatusEnum.DECLINED, now)
+                _cancel(_unanswered(event, members), ConfirmationRequestStatusEnum.DECLINED, now)
                 await self.waitlist_service.fill_spots(session, event, now)
             elif state != ConfirmationStateEnum.DECLINED:
                 raise AnswerRefusedError(REFUSALS[state])
@@ -90,6 +105,113 @@ class ConfirmationService:
             await session.rollback()
             raise
         return _confirmation_read(event, members, now)
+
+    async def ask_people_with_strikes(self, session: AsyncSession, now: datetime) -> None:
+        """Make people with too many strikes confirm their spots at events that are coming up."""
+        to_ask = await self._get_people_to_ask(session, now)
+        for event_id in dict.fromkeys(registration.event_instance_id for registration in to_ask):
+            try:
+                await lock_event(session, event_id)
+                groups: dict[UUID, list[Registration]] = {}
+                for registration in await self._get_people_to_ask(session, now, event_id):
+                    groups.setdefault(registration.group_id, []).append(registration)
+                for group in groups.values():
+                    await self.waitlist_service.ask_to_confirm(session, group, now)
+                await session.commit()
+            except Exception as error:
+                self.logger.error(f"Couldn't ask people at event {event_id}: {error!s}")
+                await session.rollback()
+
+    async def release_unconfirmed(self, session: AsyncSession, now: datetime) -> int:
+        """Free the spots of everyone who was asked and didn't answer in time. Returns how many.
+
+        All of an event's spots are freed before any is given away, so a family can get in when
+        several people are late.
+        """
+        released = 0
+        overdue = await self._get_overdue(session, now)
+        for event_id in dict.fromkeys(
+            registration.event_instance_id for registration, _ in overdue
+        ):
+            try:
+                event = await lock_event(session, event_id)
+                if event is None:
+                    continue
+                overdue = await self._get_overdue(session, now, event_id)
+                _cancel(overdue, ConfirmationRequestStatusEnum.RELEASED, now)
+                await self.waitlist_service.fill_spots(session, event, now)
+                await session.commit()
+                released += len(overdue)
+            except Exception as error:
+                self.logger.error(f"Couldn't release spots at event {event_id}: {error!s}")
+                await session.rollback()
+        return released
+
+    async def _get_people_to_ask(
+        self, session: AsyncSession, now: datetime, event_id: UUID | None = None
+    ) -> list[Registration]:
+        """Everyone with a spot at an event that is coming up and too many strikes, not yet asked"""
+        statement = (
+            select(Registration)
+            .join(Event, col(Event.id) == col(Registration.event_instance_id))
+            .outerjoin(
+                ConfirmationRequest,
+                col(ConfirmationRequest.registration_id) == col(Registration.id),
+            )
+            .where(
+                Registration.status == RegistrationStatusEnum.ACCEPTED,
+                col(ConfirmationRequest.id).is_(None),
+                Event.event_status == EventStatusEnum.PUBLISHED,
+                Event.start_datetime > now,
+                Event.start_datetime <= now + ASK_WITHIN,
+                ~_someone_is_there(),
+            )
+            .order_by(col(Registration.id))
+            .execution_options(populate_existing=True)
+        )
+        if event_id is not None:
+            statement = statement.where(Event.id == event_id)
+        registrations = (await session.execute(statement)).scalars().all()
+        strikes = await self.strike_service.count_active_strikes_for(
+            session, [registration.user_id for registration in registrations], now
+        )
+        return [
+            registration
+            for registration in registrations
+            if strikes[registration.user_id] >= STRIKES_REQUIRING_CONFIRMATION
+        ]
+
+    async def _get_overdue(
+        self, session: AsyncSession, now: datetime, event_id: UUID | None = None
+    ) -> list[tuple[Registration, ConfirmationRequest]]:
+        """Spots at upcoming events whose deadline passed without an answer.
+
+        Only if the email went out, so nobody loses a spot without having been asked.
+        """
+        statement = (
+            select(Registration, ConfirmationRequest)
+            .join(
+                ConfirmationRequest,
+                col(ConfirmationRequest.registration_id) == col(Registration.id),
+            )
+            .join(Event, col(Event.id) == col(Registration.event_instance_id))
+            .where(
+                Registration.status == RegistrationStatusEnum.ACCEPTED,
+                unanswered(),
+                ConfirmationRequest.email_status == ConfirmationRequestStatusEnum.SENT,
+                col(ConfirmationRequest.deadline) <= now,
+                Event.event_status == EventStatusEnum.PUBLISHED,
+                Event.start_datetime > now,
+                ~_someone_is_there(),
+            )
+            .order_by(col(Registration.id))
+            .execution_options(populate_existing=True)
+        )
+        if event_id is not None:
+            statement = statement.where(Event.id == event_id)
+        return [
+            (registration, request) for registration, request in await session.execute(statement)
+        ]
 
     async def _get_group(
         self, session: AsyncSession, group_id: UUID, *, lock: bool
@@ -125,6 +247,20 @@ class ConfirmationService:
         return event, members
 
 
+def _someone_is_there() -> ColumnElement[bool]:
+    """Anyone in the registration's group is checked in, by QR code or by staff.
+
+    That doesn't always confirm them: staff can do it, or they weren't asked yet.
+    """
+    member = aliased(Registration)
+    return exists().where(
+        col(member.group_id) == col(Registration.group_id),
+        col(Attendance.user_id) == col(member.user_id),
+        col(Attendance.event_instance_id) == col(Registration.event_instance_id),
+        col(Attendance.attended_at).is_not(None),
+    )
+
+
 def _unanswered(
     event: Event, members: list[Member]
 ) -> list[tuple[Registration, ConfirmationRequest]]:
@@ -154,11 +290,13 @@ def _state(event: Event, members: list[Member], now: datetime) -> ConfirmationSt
     return ConfirmationStateEnum.CLOSED
 
 
-def _cancel_unanswered(
-    event: Event, members: list[Member], outcome: ConfirmationRequestStatusEnum, now: datetime
+def _cancel(
+    people: list[tuple[Registration, ConfirmationRequest]],
+    outcome: ConfirmationRequestStatusEnum,
+    now: datetime,
 ) -> None:
-    """Free the spots of everyone who hasn't confirmed. They get no strike for it."""
-    for registration, request in _unanswered(event, members):
+    """Free the spots of people who haven't confirmed. They get no strike for it."""
+    for registration, request in people:
         registration.status = RegistrationStatusEnum.CANCELLED
         registration.cancelled_at = now
         registration.updated_at = now

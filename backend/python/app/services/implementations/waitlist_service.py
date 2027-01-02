@@ -70,16 +70,24 @@ class WaitlistService:
     async def _ask_to_confirm_if_needed(
         self, session: AsyncSession, event: Event, group: list[Registration], now: datetime
     ) -> None:
-        # Strikes and email are the guardian's, so they're the same for the whole group
-        user_id = group[0].user_id
+        # Strikes are the guardian's, so they're the same for the whole group
         if (
             event.start_datetime - now >= PROMOTION_CONFIRM_WITHIN
             and event.registration_type != EventRegistrationTypeEnum.LOTTERY
-            and not await self.strike_service.requires_confirmation(session, user_id, now)
+            and not await self.strike_service.requires_confirmation(session, group[0].user_id, now)
         ):
             return
+        await self.ask_to_confirm(session, group, now)
+
+    async def ask_to_confirm(
+        self, session: AsyncSession, group: list[Registration], now: datetime
+    ) -> None:
+        """Make a group confirm their spots. The caller has locked the event, and commits.
+
+        Nobody can answer without an email address, so those groups count as confirmed.
+        """
         account_holder = await session.get_one(
-            User, await self.strike_service.account_holder_id(session, user_id)
+            User, await self.strike_service.account_holder_id(session, group[0].user_id)
         )
         await self.confirmation_request_service.add_for_group(
             session, group, confirmed_at=None if account_holder.email else now

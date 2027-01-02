@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
+from uuid import UUID
 
 from app.config import settings
 from app.models.enum import StrikeReasonEnum
@@ -160,6 +161,62 @@ def reminder(details: EventDetails) -> EmailText:
         subject=f"Reminder: {details.name} is coming up",
         paragraphs=["See you soon!", details.summary, *details.staff_message],
         links=details.links,
+    )
+
+
+def confirm_your_spot(details: EventDetails, group_id: UUID, deadline: datetime) -> EmailText:
+    """For people with strikes, who were already told they're in"""
+    return _please_confirm(
+        details,
+        group_id,
+        deadline,
+        f"Please confirm your spot at {details.name}",
+        f"{details.name} is coming up. People with {STRIKES_REQUIRING_CONFIRMATION} or more "
+        "active strikes need to confirm their spot before each event.",
+    )
+
+
+def confirm_new_spot(details: EventDetails, group_id: UUID, deadline: datetime) -> EmailText:
+    return _please_confirm(
+        details,
+        group_id,
+        deadline,
+        f"You got a spot at {details.name}. Please confirm it",
+        "Good news, you got a spot! Please tell us if you're coming.",
+    )
+
+
+def _please_confirm(
+    details: EventDetails, group_id: UUID, deadline: datetime, subject: str, opening: str
+) -> EmailText:
+    return EmailText(
+        subject=subject,
+        paragraphs=[
+            opening,
+            f"Confirm by {_day(deadline)}, {_time(deadline)}, or you'll lose the spot.",
+            details.summary,
+            "Can't make it? Say so on the same page, and someone else can come. "
+            "You won't get a strike.",
+        ],
+        links=[
+            (
+                "Confirm or give up your spot",
+                f"{settings.frontend_url.rstrip('/')}/confirm/{group_id}",
+            )
+        ],
+    )
+
+
+def spot_released(details: EventDetails) -> EmailText:
+    return EmailText(
+        subject=f"You lost your spot at {details.name}",
+        paragraphs=[
+            "You didn't confirm your spot in time, so it's no longer yours. "
+            "You didn't get a strike for this.",
+            details.summary,
+            "Still want to come? Check if you can sign up again.",
+        ],
+        links=[details.event_link],
     )
 
 

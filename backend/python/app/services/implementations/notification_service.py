@@ -13,6 +13,7 @@ from sqlmodel import col, select
 from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import (
     BucketVisibility,
+    ConfirmationRequestStatusEnum,
     EventStatusEnum,
     RegistrationStatusEnum,
     ShownStatusEnum,
@@ -23,12 +24,17 @@ from app.models.strike import Strike
 from app.models.user import User
 from app.models.waiver_template import WaiverTemplate
 from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.confirmation_request_service import (
+    calculate_confirmation_deadline,
+    unanswered,
+)
 from app.services.implementations.strike_service import StrikeService
 from app.services.interfaces.email_service import EmailSendError, IEmailService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities import email_texts
 from app.utilities.email_texts import EmailText, EventDetails, StrikeDetails
 from app.utilities.shown_status import shown_status
+from app.utilities.spots import lock_event
 
 REMINDER_WITHIN = timedelta(hours=48)
 # Resend allows 10 requests a second
@@ -77,11 +83,22 @@ class NotificationService:
         in case the first try did arrive.
         """
         started_at = now or toronto_now()
+        groups = await self._get_groups(session, started_at)
+        # First, because people have a deadline to answer them, and a run can hit Resend's limit
         to_send: list[
             tuple[Callable[[AsyncSession, UUID, datetime], Awaitable[DueEmail | None]], UUID]
         ] = [
+            (self._build_confirm_email, group_id)
+            for group_id, members in groups.items()
+            if _to_confirm(members)
+        ]
+        to_send += [
+            (self._build_released_email, group_id)
+            for group_id in await self._get_groups(session, started_at, released=True)
+        ]
+        to_send += [
             (self._build_email, group_id)
-            for group_id, members in (await self._get_groups(session, started_at)).items()
+            for group_id, members in groups.items()
             if _due_email(members, started_at)
         ]
         to_send += [
@@ -129,9 +146,17 @@ class NotificationService:
                 raise
 
     async def _get_groups(
-        self, session: AsyncSession, now: datetime, group_id: UUID | None = None
+        self,
+        session: AsyncSession,
+        now: datetime,
+        group_id: UUID | None = None,
+        *,
+        released: bool = False,
     ) -> dict[UUID, list[Member]]:
-        """Everyone still signed up for an upcoming event, by group, soonest event first."""
+        """Everyone still signed up for an upcoming event, by group, soonest event first.
+
+        With `released`, everyone who lost their spot there and hasn't been told yet instead.
+        """
         statement = (
             select(Registration, Event, ConfirmationRequest, User)
             .join(Event, col(Event.id) == col(Registration.event_instance_id))
@@ -141,7 +166,6 @@ class NotificationService:
                 col(ConfirmationRequest.registration_id) == col(Registration.id),
             )
             .where(
-                Registration.status != RegistrationStatusEnum.CANCELLED,
                 Event.event_status == EventStatusEnum.PUBLISHED,
                 Event.start_datetime > now,
             )
@@ -149,6 +173,13 @@ class NotificationService:
             # Without this, rows that are already loaded would keep their old values
             .execution_options(populate_existing=True)
         )
+        if released:
+            statement = statement.where(
+                ConfirmationRequest.email_status == ConfirmationRequestStatusEnum.RELEASED,
+                col(Registration.emailed_status).is_distinct_from(ShownStatusEnum.CANCELLED),
+            )
+        else:
+            statement = statement.where(Registration.status != RegistrationStatusEnum.CANCELLED)
         if group_id is not None:
             statement = statement.where(Registration.group_id == group_id)
         groups: dict[UUID, list[Member]] = {}
@@ -157,6 +188,87 @@ class NotificationService:
                 (registration, event, request, user)
             )
         return groups
+
+    async def _get_address(self, session: AsyncSession, person: User) -> str | None:
+        """The account holder's email address, which is the guardian's for children."""
+        account_holder = await session.get_one(
+            User, person.guardian_id or person.id, populate_existing=True
+        )
+        return account_holder.email
+
+    async def _build_confirm_email(
+        self, session: AsyncSession, group_id: UUID, now: datetime
+    ) -> DueEmail | None:
+        """Asks a group to confirm, and sets their deadline. None if nobody has to be asked.
+
+        A retry keeps the deadline while at least half of a fresh reply time is left.
+        """
+        members = (await self._get_groups(session, now, group_id)).get(group_id)
+        if not members:
+            return None
+        # Locked and read again, so two runs at once can't set two deadlines
+        await lock_event(session, members[0][1].id)
+        members = (await self._get_groups(session, now, group_id)).get(group_id, [])
+        to_confirm = _to_confirm(members)
+        if not to_confirm:
+            return None
+        registration, event, _, person = members[0]
+        address = await self._get_address(session, person)
+        if address is None:
+            return None
+        requests = [request for request, _ in to_confirm]
+        deadline = requests[0].deadline
+        fresh_deadline = calculate_confirmation_deadline(event.start_datetime, now)
+        if deadline is None or deadline - now < (fresh_deadline - now) / 2:
+            deadline = fresh_deadline
+        for request in requests:
+            request.deadline = deadline
+        write = (
+            email_texts.confirm_your_spot
+            if registration.emailed_status == ShownStatusEnum.ACCEPTED
+            else email_texts.confirm_new_spot
+        )
+        first_names = [user.first_name for _, user in to_confirm if user.first_name]
+        # Someone can answer while the email is being sent. Locked in the order that answers are
+        # saved in, so they can't deadlock
+        still_waiting = (
+            select(ConfirmationRequest.id)
+            .where(
+                col(ConfirmationRequest.id).in_([request.id for request in requests]),
+                unanswered(),
+                col(ConfirmationRequest.email_status) != ConfirmationRequestStatusEnum.DECLINED,
+                ConfirmationRequest.deadline == deadline,
+            )
+            .order_by(col(ConfirmationRequest.id))
+            .with_for_update()
+        )
+        return DueEmail(
+            to=address,
+            text=write(EventDetails(event, first_names, None), group_id, deadline),
+            key=f"confirm/{group_id}/{deadline.isoformat()}",
+            mark_sent=update(ConfirmationRequest)
+            .where(col(ConfirmationRequest.id).in_(still_waiting))
+            .values(email_status=ConfirmationRequestStatusEnum.SENT)
+            .execution_options(synchronize_session=False),
+        )
+
+    async def _build_released_email(
+        self, session: AsyncSession, group_id: UUID, now: datetime
+    ) -> DueEmail | None:
+        """Tells a group they lost their spot. None if they know, or nobody has an email"""
+        members = (await self._get_groups(session, now, group_id, released=True)).get(group_id)
+        if not members:
+            return None
+        _, event, _, person = members[0]
+        address = await self._get_address(session, person)
+        if address is None:
+            return None
+        return DueEmail(
+            to=address,
+            text=email_texts.spot_released(EventDetails(event, _first_names(members), None)),
+            key=f"registration/{group_id}/released",
+            mark_sent=_mark(members, {"emailed_status": ShownStatusEnum.CANCELLED}),
+        )
 
     async def _build_email(
         self, session: AsyncSession, group_id: UUID, now: datetime
@@ -167,35 +279,19 @@ class NotificationService:
         if due is None:
             return None
         write, key, marks = due
-        registration, event, _, person = members[0]
-        account_holder = await session.get_one(
-            User, person.guardian_id or person.id, populate_existing=True
-        )
-        if account_holder.email is None:
+        _, event, _, person = members[0]
+        address = await self._get_address(session, person)
+        if address is None:
             return None
         waiver_url = None
         if event.waiver_template_id is not None:
             template = await session.get_one(WaiverTemplate, event.waiver_template_id)
             waiver_url = self.storage.url_for(template.document_key, BucketVisibility.PUBLIC)
-        first_names = [user.first_name for *_, user in members if user.first_name]
-        # Locked in the order that other changes save them in, so they can't deadlock
-        unchanged = (
-            select(Registration.id)
-            .where(
-                col(Registration.id).in_([member.id for member, *_ in members]),
-                col(Registration.emailed_status).is_not_distinct_from(registration.emailed_status),
-            )
-            .order_by(col(Registration.id))
-            .with_for_update()
-        )
         return DueEmail(
-            to=account_holder.email,
-            text=write(EventDetails(event, first_names, waiver_url)),
+            to=address,
+            text=write(EventDetails(event, _first_names(members), waiver_url)),
             key=key,
-            mark_sent=update(Registration)
-            .where(col(Registration.id).in_(unchanged))
-            .values(**marks)
-            .execution_options(synchronize_session=False),
+            mark_sent=_mark(members, marks),
         )
 
     async def _get_due_strikes(
@@ -267,6 +363,44 @@ class NotificationService:
             .values(emailed_active=is_active)
             .execution_options(synchronize_session=False),
         )
+
+
+def _first_names(members: list[Member]) -> list[str]:
+    return [user.first_name for *_, user in members if user.first_name]
+
+
+def _mark(members: list[Member], marks: dict[str, Any]) -> Update:
+    """Saves `marks` on a group, unless it has been emailed about something else since."""
+    registration, *_ = members[0]
+    # Locked in the order that other changes save them in, so they can't deadlock
+    unchanged = (
+        select(Registration.id)
+        .where(
+            col(Registration.id).in_([member.id for member, *_ in members]),
+            col(Registration.emailed_status).is_not_distinct_from(registration.emailed_status),
+        )
+        .order_by(col(Registration.id))
+        .with_for_update()
+    )
+    return (
+        update(Registration)
+        .where(col(Registration.id).in_(unchanged))
+        .values(**marks)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _to_confirm(members: list[Member]) -> list[tuple[ConfirmationRequest, User]]:
+    """Everyone in a group who has to confirm, or nobody if they have been emailed."""
+    waiting = [
+        (request, user)
+        for registration, event, request, user in members
+        if request is not None
+        and shown_status(registration, event, request) == ShownStatusEnum.NEEDS_CONFIRMATION
+    ]
+    if all(request.email_status == ConfirmationRequestStatusEnum.SENT for request, _ in waiting):
+        return []
+    return waiting
 
 
 def _due_email(
