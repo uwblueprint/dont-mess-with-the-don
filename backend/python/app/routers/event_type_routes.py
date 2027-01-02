@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies.auth import require_admin
+from app.dependencies.auth import is_admin, require_admin
 from app.dependencies.services import get_event_type_service, get_storage_service
 from app.models import get_session
 from app.models.event_type import EventTypeCreate, EventTypeRead, EventTypeUpdate
@@ -20,10 +20,11 @@ async def get_event_types(
     session: AsyncSession = Depends(get_session),
     event_type_service: EventTypeService = Depends(get_event_type_service),
     storage: IStorageService = Depends(get_storage_service),
+    include_keys: bool = Depends(is_admin),
 ) -> list[EventTypeRead]:
     """Retrieve all event types"""
     event_types = await event_type_service.get_event_types(session)
-    return [event_type_read(t, storage) for t in event_types]
+    return [event_type_read(t, storage, include_keys=include_keys) for t in event_types]
 
 
 @router.get("/{event_type_id}", response_model=EventTypeRead)
@@ -32,6 +33,7 @@ async def get_event_type(
     session: AsyncSession = Depends(get_session),
     event_type_service: EventTypeService = Depends(get_event_type_service),
     storage: IStorageService = Depends(get_storage_service),
+    include_keys: bool = Depends(is_admin),
 ) -> EventTypeRead:
     """Get a single event type by ID"""
     event_type = await event_type_service.get_event_type(session, event_type_id)
@@ -40,7 +42,7 @@ async def get_event_type(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"EventType with id {event_type_id} not found",
         )
-    return event_type_read(event_type, storage)
+    return event_type_read(event_type, storage, include_keys=include_keys)
 
 
 @router.post(
@@ -58,7 +60,7 @@ async def create_event_type(
     """Create a new event type"""
     try:
         created_event_type = await event_type_service.create_event_type(session, event_type_data)
-        return event_type_read(created_event_type, storage)
+        return event_type_read(created_event_type, storage, include_keys=True)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
@@ -98,7 +100,7 @@ async def update_event_type(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"EventType with id {event_type_id} not found",
         )
-    return event_type_read(updated_event_type, storage)
+    return event_type_read(updated_event_type, storage, include_keys=True)
 
 
 @router.delete(

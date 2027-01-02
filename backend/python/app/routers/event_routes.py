@@ -12,6 +12,7 @@ from app.dependencies.auth import (
     ensure_can_act_for,
     get_current_user,
     get_optional_user,
+    is_admin,
     require_admin,
 )
 from app.dependencies.services import (
@@ -58,6 +59,7 @@ async def get_events(
     event_service: EventService = Depends(get_event_service),
     storage: IStorageService = Depends(get_storage_service),
     current_user: User | None = Depends(get_optional_user),
+    include_keys: bool = Depends(is_admin),
 ) -> list[EventRead]:
     """Retrieve all events. Drafts and scheduled events are only for admins"""
     try:
@@ -84,7 +86,11 @@ async def get_events(
         spots = await get_spot_counts(session, event_ids)
         return [
             event_read(
-                e, storage, include_photos=e.id in visible_photo_event_ids, spots=spots[e.id]
+                e,
+                storage,
+                include_photos=e.id in visible_photo_event_ids,
+                include_keys=include_keys,
+                spots=spots[e.id],
             )
             for e in events
         ]
@@ -109,7 +115,7 @@ async def create_event(
     """Create a new event"""
     try:
         created_event = await event_service.create_event(session, event)
-        return event_read(created_event, storage, include_photos=True)
+        return event_read(created_event, storage, include_photos=True, include_keys=True)
     except PublishAtError as e:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
@@ -127,6 +133,7 @@ async def get_event(
     event_service: EventService = Depends(get_event_service),
     storage: IStorageService = Depends(get_storage_service),
     current_user: User | None = Depends(get_optional_user),
+    include_keys: bool = Depends(is_admin),
 ) -> EventRead:
     """Get a single event by ID"""
     event = await event_service.get_event(session, event_id)
@@ -143,6 +150,7 @@ async def get_event(
         event,
         storage,
         include_photos=event.id in visible_photo_event_ids,
+        include_keys=include_keys,
         spots=spots[event.id],
     )
 
@@ -248,7 +256,13 @@ async def update_event(
             detail=f"Event with id {event_id} not found",
         )
     spots = await get_spot_counts(session, [updated_event.id])
-    return event_read(updated_event, storage, include_photos=True, spots=spots[updated_event.id])
+    return event_read(
+        updated_event,
+        storage,
+        include_photos=True,
+        include_keys=True,
+        spots=spots[updated_event.id],
+    )
 
 
 @router.post(
@@ -271,7 +285,7 @@ async def draw_lottery(
             detail=f"Event with id {event_id} not found",
         )
     spots = await get_spot_counts(session, [event.id])
-    return event_read(event, storage, include_photos=True, spots=spots[event.id])
+    return event_read(event, storage, include_photos=True, include_keys=True, spots=spots[event.id])
 
 
 @router.delete(

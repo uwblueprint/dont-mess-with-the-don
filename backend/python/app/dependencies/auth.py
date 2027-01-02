@@ -93,6 +93,11 @@ async def get_optional_user(
     return await user_service.get_user_by_firebase_uid(session, claims["uid"])
 
 
+async def is_admin(current_user: User | None = Depends(get_optional_user)) -> bool:
+    """For public endpoints that show admins more"""
+    return current_user is not None and current_user.role == UserRole.ADMIN
+
+
 async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != UserRole.ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")

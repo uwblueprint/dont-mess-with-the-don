@@ -137,8 +137,9 @@ class EventCreate(EventBase):
 class EventRead(EventBase):
     """Event response model"""
 
-    headline_image_key: str = Field(exclude=True)  # keys are internal and excluded from output
-    post_event_photo_keys: list[str] = Field(default_factory=list, exclude=True)
+    # Only for admins, to send back when saving. The photo keys are in the same order as the URLs
+    headline_image_key: str | None  # type: ignore[assignment]
+    post_event_photo_keys: list[str] | None  # type: ignore[assignment]
     headline_image_url: str
     post_event_photo_urls: list[str] = Field(default_factory=list)
     lottery_drawn_at: datetime | None
@@ -182,20 +183,19 @@ class EventUpdate(SQLModel):
     sign_up_mode: SignUpModeEnum | None = Field(default=None)
     max_children: int | None = Field(default=None, ge=1)
 
-    @field_validator("post_event_photo_keys")
-    @classmethod
-    def _null_photos_means_none(cls, value: list[str] | None) -> list[str] | None:
-        # Only runs when the field is sent. An explicit null clears the photos; storing
-        # NULL would fail the Event model's list type.
-        return [] if value is None else value
-
     @field_validator("form_json")
     @classmethod
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
 
     @field_validator(
-        "event_status", "registration_type", "max_waitlist", "sign_up_mode", mode="before"
+        "event_status",
+        "registration_type",
+        "max_waitlist",
+        "sign_up_mode",
+        "headline_image_key",
+        "post_event_photo_keys",
+        mode="before",
     )
     @classmethod
     def reject_null_required_fields(cls, value: object) -> object:

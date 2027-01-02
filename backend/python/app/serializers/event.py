@@ -10,9 +10,13 @@ def event_read(
     storage: IStorageService,
     *,
     include_photos: bool = False,
+    include_keys: bool = False,
     spots: SpotCounts = SpotCounts(),
 ) -> EventRead:
-    """`include_photos`: True only when the caller may see post-event photos."""
+    """`include_photos`: True only when the caller may see post-event photos.
+
+    `include_keys`: True only for admins.
+    """
     photos = (
         [
             storage.url_for(key, BucketVisibility.PRIVATE)
@@ -24,8 +28,9 @@ def event_read(
     return EventRead.model_validate(
         {
             **event.model_dump(),
+            "headline_image_key": event.headline_image_key if include_keys else None,
             # The column is nullable; treat NULL as no photos
-            "post_event_photo_keys": event.post_event_photo_keys or [],
+            "post_event_photo_keys": (event.post_event_photo_keys or []) if include_keys else None,
             "headline_image_url": storage.url_for(
                 event.headline_image_key, BucketVisibility.PUBLIC
             ),

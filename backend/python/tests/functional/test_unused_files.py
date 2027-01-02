@@ -291,7 +291,7 @@ async def test_removed_event_photos(client, new_event, noted):
     await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": kept})
     assert await noted() == [photos[1]]
 
-    await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": None})
+    await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": []})
     assert await noted() == sorted([*photos, added])
 
 
