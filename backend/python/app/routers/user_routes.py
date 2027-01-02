@@ -7,7 +7,12 @@ from app.dependencies.services import get_storage_service, get_user_service
 from app.models import get_session
 from app.models.user import UserCreate, UserRead, UserUpdate
 from app.serializers.user import user_read
-from app.services.implementations.user_service import ProfilePicKeyError, UserService
+from app.services.implementations.user_service import (
+    AlreadyUsedError,
+    HasChildrenError,
+    ProfilePicKeyError,
+    UserService,
+)
 from app.services.interfaces.storage_service import IStorageService
 
 router = APIRouter(prefix="/users", tags=["users"], dependencies=[Depends(require_admin)])
@@ -104,6 +109,8 @@ async def update_user(
         updated_user = await user_service.update_user(session, user_id, user)
     except ProfilePicKeyError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
+    except AlreadyUsedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -125,6 +132,8 @@ async def delete_user(
 ) -> None:
     try:
         success = await user_service.delete_user(session, user_id)
+    except HasChildrenError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except IntegrityError as e:
         # e.g. signed waivers (legal records) or registrations still point at this user
         raise HTTPException(

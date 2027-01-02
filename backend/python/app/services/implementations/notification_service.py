@@ -485,6 +485,11 @@ def _due_email(
             # It says the same as the reminder, so they don't need both
             marks["reminder_sent_at"] = now
         return write, f"registration/{registration.group_id}/{status.value}", marks
-    if has_spot_soon and registration.reminder_sent_at is None:
-        return email_texts.reminder, f"reminder/{registration.group_id}", {"reminder_sent_at": now}
+    # An earlier reminder was for an earlier date, before staff moved the event
+    if has_spot_soon and (
+        registration.reminder_sent_at is None
+        or registration.reminder_sent_at < event.start_datetime - REMINDER_WITHIN
+    ):
+        key = f"reminder/{registration.group_id}/{event.start_datetime.isoformat()}"
+        return email_texts.reminder, key, {"reminder_sent_at": now}
     return None

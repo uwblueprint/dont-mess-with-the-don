@@ -1,6 +1,9 @@
+from datetime import datetime
+
 from sqlalchemy.exc import IntegrityError
 
 from app.dependencies.services import get_user_service
+from app.models.user import User
 
 BASE = "/users/"
 
@@ -71,6 +74,19 @@ async def test_update_user_returns_200(client):
     assert response.json()["region"] == "Toronto"
 
 
+async def test_update_user_with_used_email_returns_409(client):
+    await client.post(BASE, json={"email": "taken@example.com"})
+    create = await client.post(BASE, json={"email": "update@example.com"})
+    url = f"{BASE}{create.json()['id']}"
+
+    response = await client.patch(url, json={"email": "taken@example.com"})
+
+    assert response.status_code == 409
+    assert (await client.get(url)).json()["email"] == "update@example.com"
+    same = await client.patch(url, json={"email": "update@example.com", "region": "Toronto"})
+    assert same.status_code == 200
+
+
 async def test_update_nonexistent_user_returns_404(client):
     response = await client.patch(f"{BASE}99999", json={"region": "Toronto"})
     assert response.status_code == 404
@@ -97,6 +113,35 @@ async def test_delete_user_with_signed_waivers_returns_409(app, client):
     app.dependency_overrides[get_user_service] = lambda: RestrictedUserService()
     response = await client.delete(f"{BASE}1")
     assert response.status_code == 409
+
+
+async def test_delete_user_with_children_returns_409(client):
+    guardian = await client.post(BASE, json={"email": "guardian@example.com"})
+    guardian_id = guardian.json()["id"]
+    child = await client.post(BASE, json={"profile_type": "child", "guardian_id": guardian_id})
+    child_url = f"{BASE}{child.json()['id']}"
+
+    response = await client.delete(f"{BASE}{guardian_id}")
+
+    assert response.status_code == 409
+    assert "children" in response.json()["detail"]
+    assert (await client.get(child_url)).json()["guardian_id"] == guardian_id
+    assert (await client.delete(child_url)).status_code == 204
+    assert (await client.delete(f"{BASE}{guardian_id}")).status_code == 204
+
+
+async def test_delete_user_whose_child_was_deleted_returns_204(client, client_session):
+    parent = User(email="parent@example.com")
+    client_session.add(parent)
+    await client_session.flush()
+    client_session.add(
+        User(profile_type="child", guardian_id=parent.id, deleted_at=datetime(2027, 1, 1))
+    )
+    await client_session.commit()
+
+    response = await client.delete(f"{BASE}{parent.id}")
+
+    assert response.status_code == 204
 
 
 async def test_get_user_children_returns_200(client):

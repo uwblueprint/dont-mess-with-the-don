@@ -196,6 +196,13 @@ class UserSelfUpdate(ProfileFields):
 
     profile_pic_key: ObjectKey | None = Field(default=None, max_length=500)
 
+    @field_validator("first_name", "last_name", "date_of_birth", mode="before")
+    @classmethod
+    def reject_null_required_fields(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Field cannot be null")
+        return value
+
 
 class ChildCreate(ProfileFields):
     """POST /users/me/children request"""

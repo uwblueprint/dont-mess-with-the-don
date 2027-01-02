@@ -299,7 +299,7 @@ Nothing is emailed from a request. A job runs every 5 minutes (`send_due_emails`
 
 - after a sign-up: they're in, on the waitlist, or entered in the lottery
 - when they get a spot, or a lottery is drawn without them getting one
-- 48 hours before the event, as a reminder (skipped if they got their spot later than that)
+- 48 hours before the event, as a reminder (skipped if they got their spot later than that, and sent again if staff move the event to a later date)
 - when they get a strike, or one is removed
 - when they have to confirm their spot, with a deadline and a link to `{FRONTEND_URL}/confirm/<group id>`
 - again, with the same deadline, when staff remind everyone who hasn't answered (`POST /events/{id}/confirmation-reminders`, once an hour at most)
@@ -318,7 +318,7 @@ People get strikes for missing events. They're stored in the `strikes` table and
 | Variable | Default | Meaning |
 |---|---|---|
 | `STRIKE_NO_SHOW_GRACE_MINUTES` | `60` | How long after an event ends, with no check-in, before a no-show strike is given |
-| `STRIKE_LATE_CANCELLATION_HOURS` | `48` | Cancelling less than this many hours before the start gives a strike, for events without an event type. Events with one use its `cancellation_cutoff_hours` |
+| `STRIKE_LATE_CANCELLATION_HOURS` | `48` | Cancelling less than this many hours before the start gives a strike, for events without an event type. Events with one use its `cancellation_cutoff_hours`. Never for someone who is checked in |
 | `STRIKE_EXPIRY_MONTHS` | `6` | Strikes expire this many months after they're given |
 | `STRIKE_NO_SHOW_START` | unset | Only events ending at or after this time (e.g. `2026-12-01T00:00:00`) give no-show strikes. Unset means no-show strikes are off. Set it to when check-in goes live, since attendance wasn't recorded before that. |
 
