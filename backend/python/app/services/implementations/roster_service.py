@@ -79,7 +79,7 @@ class RosterService:
                     first_name=user.first_name,
                     last_name=user.last_name,
                     profile_type=user.profile_type,
-                    guardian_name=_full_name(user.guardian) if user.guardian else None,
+                    guardian_name=full_name(user.guardian) if user.guardian else None,
                     registration_id=registration.id if registration else None,
                     group_id=registration.group_id if registration else None,
                     status=status,
@@ -103,5 +103,5 @@ class RosterService:
         )
 
 
-def _full_name(user: User) -> str | None:
+def full_name(user: User) -> str | None:
     return " ".join(filter(None, [user.first_name, user.last_name])) or None

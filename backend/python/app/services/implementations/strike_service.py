@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -9,15 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from app.config import settings
-from app.models.attendance import Attendance
-from app.models.confirmation_requests import ConfirmationRequest
-from app.models.enum import EventRegistrationTypeEnum, RegistrationStatusEnum, StrikeReasonEnum
+from app.models.enum import StrikeReasonEnum
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.strike import Strike, StrikeCreate
 from app.models.user import User
 from app.services.implementations.check_in_service import toronto_now
-from app.services.implementations.confirmation_request_service import unanswered
+from app.utilities.no_shows import is_no_show
 
 # People with this many active strikes must confirm before each event (the 72-hour rule)
 STRIKES_REQUIRING_CONFIRMATION = 2
@@ -134,6 +133,16 @@ class StrikeService:
         counts = {user_id: count for user_id, count in (await session.execute(statement)).all()}
         return {user_id: counts.get(user_id, 0) for user_id in user_ids}
 
+    async def count_all_active_strikes(self, session: AsyncSession, now: datetime) -> Counter[int]:
+        """Everyone's active strikes, by user id. A child's are counted for the guardian."""
+        statement = (
+            select(Strike.user_id, func.count())
+            .where(col(Strike.revoked_at).is_(None), col(Strike.expires_at) > now)
+            .group_by(col(Strike.user_id))
+        )
+        rows = await session.execute(statement)
+        return Counter({user_id: count for user_id, count in rows})
+
     async def requires_confirmation(
         self, session: AsyncSession, user_id: int, now: datetime | None = None
     ) -> bool:
@@ -158,14 +167,6 @@ class StrikeService:
         now = now or toronto_now()
         ended_by = now - timedelta(minutes=settings.strike_no_show_grace_minutes)
 
-        checked_in = exists().where(
-            col(Attendance.user_id) == col(Registration.user_id),
-            col(Attendance.event_instance_id) == col(Registration.event_instance_id),
-            col(Attendance.attended_at).is_not(None),
-        )
-        never_confirmed = exists().where(
-            col(ConfirmationRequest.registration_id) == col(Registration.id), unanswered()
-        )
         has_strike = exists().where(col(Strike.registration_id) == col(Registration.id))
         # Plain column values, not ORM rows: a rollback after a collision expires every
         # loaded row, and reading an expired row's attributes would crash the loop
@@ -178,13 +179,9 @@ class StrikeService:
             .join(Event, col(Event.id) == col(Registration.event_instance_id))
             .join(User, col(User.id) == col(Registration.user_id))
             .where(
-                Registration.status == RegistrationStatusEnum.ACCEPTED,
-                Event.event_status != "cancelled",
-                Event.registration_type != EventRegistrationTypeEnum.DROPIN,
+                is_no_show(),
                 col(Event.end_datetime) <= ended_by,
                 col(Event.end_datetime) >= cutoff,
-                ~checked_in,
-                ~never_confirmed,
                 ~has_strike,
             )
         )

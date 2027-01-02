@@ -321,6 +321,10 @@ People get strikes for missing events. They're stored in the `strikes` table and
 | `STRIKE_EXPIRY_MONTHS` | `6` | Strikes expire this many months after they're given |
 | `STRIKE_NO_SHOW_START` | unset | Only events ending at or after this time (e.g. `2026-12-01T00:00:00`) give no-show strikes. Unset means no-show strikes are off. Set it to when check-in goes live, since attendance wasn't recorded before that. |
 
+## Analytics
+
+Admins get numbers about past events and people from `/analytics/...` (`analytics_service.py`). Only events that are over count, and never cancelled ones or drafts. A no-show had a spot and didn't come. That's the same rule the strike job uses (`app/utilities/no_shows.py`), so removing someone's strike doesn't change the numbers. **Frontend:** the page for one event also needs `GET /events/{id}/roster` for the list of people and `GET /events/{id}/feedback` for the answers. Leave empty filters out of `GET /analytics/people`: an empty `city` or `gender` finds only the people who didn't give one.
+
 ## Auth
 
 Logins are handled by Firebase Auth (the dev project is `dmwtd-dev`). The frontend signs people in with the Firebase SDK (`frontend/src/firebase.ts`) and sends their Firebase ID token on every request as `Authorization: Bearer <token>`. The backend checks it in `backend/python/app/dependencies/auth.py` and only needs `FIREBASE_PROJECT_ID` in the root `.env` (no service-account key).

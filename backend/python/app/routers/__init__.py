@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from . import (
+    analytics_routes,
     attendance_routes,
     auth_routes,
     check_in_routes,
@@ -37,6 +38,7 @@ def init_app(app: FastAPI) -> None:
     app.include_router(check_in_routes.router)
     app.include_router(my_events_routes.router)
     app.include_router(roster_routes.router)
+    app.include_router(analytics_routes.router)
     app.include_router(registration_routes.router)
     app.include_router(simple_entity_routes.router)
     app.include_router(child_routes.router)
