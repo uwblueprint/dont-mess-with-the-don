@@ -302,11 +302,12 @@ Nothing is emailed from a request. A job runs every 5 minutes (`send_due_emails`
 - 48 hours before the event, as a reminder (skipped if they got their spot later than that)
 - when they get a strike, or one is removed
 - when they have to confirm their spot, with a deadline and a link to `{FRONTEND_URL}/confirm/<group id>`
+- again, with the same deadline, when staff remind everyone who hasn't answered (`POST /events/{id}/confirmation-reminders`, once an hour at most)
 - when they lose that spot because they didn't answer in time
 
 Before sending, each run frees the spots whose deadline has passed and gives them to the waitlist. Then it asks people with 2 or more active strikes to confirm, from 72 hours before their event (`confirmation_service.py`). The deadline is set when the confirm email is first tried, and only people whose email went out can lose their spot.
 
-A family gets one email. People who still have to confirm their spot get nothing else about it until they answer. `registrations.emailed_status` and `reminder_sent_at`, `confirmation_requests.email_status` and `strikes.emailed_active` remember what was sent. An email that fails is tried again in the next run, until the event starts or the strike expires. At Resend's limit (100 emails a day on the free plan) the run stops, and the rest go out in a later one.
+A family gets one email. People who still have to confirm their spot get no other emails about it until they answer. `registrations.emailed_status` and `reminder_sent_at`, `confirmation_requests.email_status` and `reminder_sent_at`, and `strikes.emailed_active` remember what was sent. An email that fails is tried again in the next run, until the event starts or the strike expires. At Resend's limit (100 emails a day on the free plan) the run stops, and the rest go out in a later one.
 
 The wording is in `backend/python/app/utilities/email_texts.py`.
 

@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, exists
+from sqlalchemy import ColumnElement, exists, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlmodel import col, select
@@ -20,6 +20,7 @@ from app.models.enum import (
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.user import User
+from app.services.implementations.check_in_service import EventNotFoundError
 from app.services.implementations.confirmation_request_service import (
     ConfirmationRequestService,
     unanswered,
@@ -35,6 +36,7 @@ from app.utilities.spots import lock_event
 
 # How long before an event people with strikes are asked
 ASK_WITHIN = timedelta(hours=72)
+BETWEEN_REMINDERS = timedelta(hours=1)
 
 # One person in a group, with their confirmation request and first name
 Member = tuple[Registration, ConfirmationRequest | None, str | None]
@@ -53,6 +55,10 @@ class ConfirmationNotFoundError(LookupError):
 
 class AnswerRefusedError(ValueError):
     """It's too late for this answer, or they already gave the other one."""
+
+
+class RemindersRefusedError(ValueError):
+    """The event has started or isn't published."""
 
 
 class ConfirmationService:
@@ -146,6 +152,42 @@ class ConfirmationService:
                 self.logger.error(f"Couldn't release spots at event {event_id}: {error!s}")
                 await session.rollback()
         return released
+
+    async def request_reminders(self, session: AsyncSession, event_id: UUID, now: datetime) -> int:
+        """Have the next run remind everyone who was asked and hasn't answered. Returns how many."""
+        try:
+            event = await lock_event(session, event_id)
+            if event is None:
+                raise EventNotFoundError(f"Event with id {event_id} not found")
+            if event.event_status != EventStatusEnum.PUBLISHED or event.start_datetime <= now:
+                raise RemindersRefusedError("This event has started or isn't published")
+            result = await session.execute(
+                select(ConfirmationRequest)
+                .join(
+                    Registration, col(Registration.id) == col(ConfirmationRequest.registration_id)
+                )
+                .where(
+                    Registration.event_instance_id == event_id,
+                    Registration.status == RegistrationStatusEnum.ACCEPTED,
+                    unanswered(),
+                    ConfirmationRequest.email_status == ConfirmationRequestStatusEnum.SENT,
+                    col(ConfirmationRequest.deadline) > now,
+                    ~_someone_is_there(),
+                    or_(
+                        col(ConfirmationRequest.reminder_requested_at).is_(None),
+                        col(ConfirmationRequest.reminder_requested_at) <= now - BETWEEN_REMINDERS,
+                    ),
+                )
+                .execution_options(populate_existing=True)
+            )
+            requests = result.scalars().all()
+            for request in requests:
+                request.reminder_requested_at = now
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        return len(requests)
 
     async def _get_people_to_ask(
         self, session: AsyncSession, now: datetime, event_id: UUID | None = None

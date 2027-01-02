@@ -186,6 +186,16 @@ def confirm_new_spot(details: EventDetails, group_id: UUID, deadline: datetime) 
     )
 
 
+def confirm_reminder(details: EventDetails, group_id: UUID, deadline: datetime) -> EmailText:
+    return _please_confirm(
+        details,
+        group_id,
+        deadline,
+        f"Reminder: please confirm your spot at {details.name}",
+        f"You haven't told us yet if you're coming to {details.name}.",
+    )
+
+
 def _please_confirm(
     details: EventDetails, group_id: UUID, deadline: datetime, subject: str, opening: str
 ) -> EmailText:
