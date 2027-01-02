@@ -141,6 +141,17 @@ def test_no_api_key_outside_production_logs_emails(app_env):
     assert isinstance(service, LoggingEmailService)
 
 
+async def test_unsent_emails_show_up_in_the_server_log(caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    service = build_email_service(LOGGER, make_settings("development"))
+    text = "You got a spot!\n\nConfirm: http://localhost:3000/confirm/123"
+
+    await service.send_email("sam@example.com", "Hi", "<p>Hi</p>", text=text)
+
+    assert "sam@example.com" in caplog.text
+    assert "http://localhost:3000/confirm/123" in caplog.text
+
+
 def test_api_key_gives_resend():
     service = build_email_service(
         LOGGER, make_settings("development", resend_api_key="re_test_key", email_from=SENDER)

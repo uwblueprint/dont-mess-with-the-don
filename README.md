@@ -307,7 +307,7 @@ Emails are sent through [Resend](https://resend.com) by `ResendEmailService` (`b
 
 | Variable | Required | Notes |
 |---|---|---|
-| `RESEND_API_KEY` | in production | From Resend's API keys page. Without it, development and testing log emails instead of sending them (`LoggingEmailService`). |
+| `RESEND_API_KEY` | in production | From Resend's API keys page. Without it, development and testing log emails instead of sending them (`LoggingEmailService`). To see them: `docker logs -f don-backend 2>&1 \| grep -A 15 "Email not sent"` |
 | `EMAIL_FROM` | with the key | Sender, e.g. `Don't Mess With The Don <noreply@yourdomain>`. The domain must be verified in Resend (DNS records). Before that, `onboarding@resend.dev` only delivers to the Resend account owner's own address; `delivered@resend.dev` is a safe test recipient. |
 
 Resend allows 10 requests per second by default.

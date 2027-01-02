@@ -205,7 +205,8 @@ def build_email_service(logger: logging.Logger, app_settings: Settings) -> IEmai
     """
     if not app_settings.resend_api_key and not app_settings.is_production:
         logger.warning("RESEND_API_KEY is not set; emails will be logged, not sent")
-        return LoggingEmailService(logger)
+        # Uvicorn's logger, because the app's own doesn't show info messages
+        return LoggingEmailService(logging.getLogger("uvicorn.error"))
     return ResendEmailService(logger, app_settings.resend_api_key, app_settings.email_from)
 
 
