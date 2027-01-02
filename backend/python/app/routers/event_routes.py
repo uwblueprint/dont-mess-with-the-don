@@ -33,6 +33,7 @@ from app.services.implementations.event_service import (
     EventService,
     LotteryDrawRefusedError,
     RegistrationTypeLockedError,
+    SeriesEventDeleteRefusedError,
     UnpublishRefusedError,
 )
 from app.services.implementations.form_submission_service import FormSubmissionService
@@ -286,6 +287,8 @@ async def delete_event(
     """Delete an event"""
     try:
         success = await event_service.delete_event(session, event_id)
+    except SeriesEventDeleteRefusedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     except IntegrityError as e:
         # e.g. signed waivers (legal records) or registrations still point at this event
         raise HTTPException(

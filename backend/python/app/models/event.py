@@ -1,5 +1,5 @@
 import secrets
-from datetime import datetime
+from datetime import date, datetime
 from typing import Self
 from uuid import UUID, uuid4
 
@@ -97,8 +97,8 @@ class Event(EventBase, BaseModel, table=True):
     __table_args__ = (
         UniqueConstraint(
             "event_series_id",
-            "start_datetime",
-            name="uq_events_event_series_start_datetime",
+            "series_date",
+            name="uq_events_event_series_series_date",
         ),
     )
 
@@ -111,6 +111,8 @@ class Event(EventBase, BaseModel, table=True):
         max_length=CHECK_IN_TOKEN_MAX_LENGTH,
     )
     lottery_drawn_at: datetime | None = Field(default=None)
+    # The day its series made it for. Stays the same if staff move the event
+    series_date: date | None = Field(default=None)
 
 
 class EventCreate(EventBase):

@@ -3,7 +3,6 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from dateutil.rrule import rrulestr
 from sqlmodel import col, select
 
 from app import models
@@ -12,25 +11,12 @@ from app.dependencies.services import get_event_service, get_logger
 from app.models.enum import EventSeriesStatusEnum, EventStatusEnum
 from app.models.event import Event
 from app.models.event_series import EventSeries
+from app.utilities.recurrence import occurrence_datetimes, starts_without_an_event
 
 
 def _local_now() -> datetime:
     """Return the scheduler's local time as the naive datetime stored by the app."""
     return datetime.now(ZoneInfo(settings.scheduler_timezone)).replace(tzinfo=None)
-
-
-def _series_start(series: EventSeries, fallback: datetime) -> datetime:
-    """Anchor the RRULE at `starts_on`, or else the creation date, and the start time."""
-    anchor = series.starts_on or (series.created_at or fallback).date()
-    return datetime.combine(anchor, series.start_time)
-
-
-def occurrence_datetimes(
-    series: EventSeries, window_start: datetime, window_end: datetime
-) -> list[datetime]:
-    """Expand a series' RRULE into occurrence starts within the requested window."""
-    rule = rrulestr(series.recurrence, dtstart=_series_start(series, window_start))
-    return list(rule.between(window_start, window_end, inc=True))
 
 
 def _hours_before(start_datetime: datetime, hours: int | None) -> datetime | None:
@@ -57,6 +43,7 @@ def _event_from_series(
         end_datetime=end_datetime,
         notes=series.notes,
         event_series_id=series.id,
+        series_date=start_datetime.date(),
         waiver_template_id=series.waiver_template_id,
         notification_body=notification_body,
         registration_type=series.registration_type,
@@ -75,8 +62,8 @@ async def generate_recurring_events(now: datetime | None = None) -> int:
 
     ``event_series.recurrence`` is an RFC 5545 RRULE.  A series is anchored to its
     ``starts_on`` (or creation) date and start time; the rule's occurrences are then
-    generated from the current time through the configured horizon.  Existing
-    ``(event_series_id, start_datetime)`` pairs are skipped, so this is safe to
+    generated from the current time through the configured horizon.  Days the series
+    already has an event for are skipped, even if staff moved it, so this is safe to
     run repeatedly.
     """
     logger = get_logger()
@@ -113,24 +100,13 @@ async def generate_recurring_events(now: datetime | None = None) -> int:
                     )
                     continue
 
-                existing_result = await session.execute(
-                    select(Event.start_datetime).where(
-                        Event.event_series_id == series.id,
-                        Event.start_datetime >= window_start,
-                        Event.start_datetime <= window_end,
-                    )
-                )
-                existing_starts = set(existing_result.scalars().all())
-
                 # Same default message POST /events would give (newest of this type, else
                 # the type's own default)
                 notification_body = await get_event_service().default_notification_body(
                     session, series.event_type_id
                 )
 
-                for start_datetime in starts:
-                    if start_datetime in existing_starts:
-                        continue
+                for start_datetime in await starts_without_an_event(session, series, starts):
                     session.add(_event_from_series(series, start_datetime, notification_body))
                     created_count += 1
 
