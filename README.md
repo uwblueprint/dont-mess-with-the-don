@@ -326,6 +326,8 @@ People get strikes for missing events. They're stored in the `strikes` table and
 
 Admins get numbers about past events and people from `/analytics/...` (`analytics_service.py`). Only events that are over count, and never cancelled ones or drafts. A no-show had a spot and didn't come. That's the same rule the strike job uses (`app/utilities/no_shows.py`), so removing someone's strike doesn't change the numbers. **Frontend:** the page for one event also needs `GET /events/{id}/roster` for the list of people and `GET /events/{id}/feedback` for the answers. Leave empty filters out of `GET /analytics/people`: an empty `city` or `gender` finds only the people who didn't give one.
 
+Staff can download the lists as CSV files: `/analytics/events/export`, `/analytics/people/export` (same filters) and `/events/{id}/roster/export`. **Frontend:** download them as a blob, or Excel garbles accents. Text that Excel would run as a formula gets a `'` in front (`app/utilities/csv_response.py`), because people choose their own names.
+
 ## Auth
 
 Logins are handled by Firebase Auth (the dev project is `dmwtd-dev`). The frontend signs people in with the Firebase SDK (`frontend/src/firebase.ts`) and sends their Firebase ID token on every request as `Authorization: Bearer <token>`. The backend checks it in `backend/python/app/dependencies/auth.py` and only needs `FIREBASE_PROJECT_ID` in the root `.env` (no service-account key).

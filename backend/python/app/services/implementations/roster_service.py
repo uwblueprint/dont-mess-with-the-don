@@ -102,6 +102,15 @@ class RosterService:
             people=people,
         )
 
+    async def get_contacts(self, session: AsyncSession, roster: RosterRead) -> dict[int, User]:
+        """Who to contact about each person, by their user id. That's the guardian for a child."""
+        result = await session.execute(
+            select(User)
+            .where(col(User.id).in_([person.user_id for person in roster.people]))
+            .options(joinedload(User.guardian))  # type: ignore[arg-type]
+        )
+        return {user.id: user.guardian or user for user in result.scalars() if user.id is not None}
+
 
 def full_name(user: User) -> str | None:
     return " ".join(filter(None, [user.first_name, user.last_name])) or None
