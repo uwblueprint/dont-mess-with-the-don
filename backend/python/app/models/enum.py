@@ -74,6 +74,19 @@ class EventRegistrationTypeEnum(str, Enum):
     DROPIN = "dropin"
 
 
+class EventStatusEnum(str, Enum):
+    DRAFT = "draft"
+    SCHEDULED = "scheduled"
+    PUBLISHED = "published"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class EventSeriesStatusEnum(str, Enum):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+
+
 class SignUpModeEnum(str, Enum):
     INDIVIDUAL = "individual"
     CHILD_ONLY = "child_only"

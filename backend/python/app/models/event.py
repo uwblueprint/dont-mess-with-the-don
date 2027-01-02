@@ -11,7 +11,12 @@ from sqlmodel import Column, Field, SQLModel
 from app.utilities.registration_window import check_event_window
 
 from .base import BaseModel
-from .enum import EventRegistrationTypeEnum, RegistrationStateEnum, SignUpModeEnum
+from .enum import (
+    EventRegistrationTypeEnum,
+    EventStatusEnum,
+    RegistrationStateEnum,
+    SignUpModeEnum,
+)
 from .form import validate_form_json
 from .object_key import ObjectKey, ObjectKeys
 from .toronto_datetime import TorontoDatetime
@@ -34,7 +39,17 @@ class EventBase(SQLModel):
     description: str = Field(min_length=1)
     location: str = Field(min_length=1, max_length=255)
     max_attendees: int = Field(ge=0)
-    event_status: str = Field(min_length=1, max_length=255)
+    event_status: EventStatusEnum = Field(
+        sa_column=Column(
+            Enum(
+                EventStatusEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="eventstatusenum",
+            ),
+            nullable=False,
+        ),
+    )
+    publish_at: TorontoDatetime | None = Field(default=None)
     event_type_id: UUID | None = Field(default=None, foreign_key="event_types.id")
     headline_image_key: ObjectKey = Field(min_length=1)
     start_datetime: TorontoDatetime
@@ -149,7 +164,8 @@ class EventUpdate(SQLModel):
     event_type_id: UUID | None = Field(default=None, foreign_key="event_types.id")
     event_series_id: UUID | None = Field(default=None, foreign_key="event_series.id")
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
-    event_status: str | None = Field(default=None, min_length=1, max_length=255)
+    event_status: EventStatusEnum | None = Field(default=None)
+    publish_at: TorontoDatetime | None = Field(default=None)
     headline_image_key: ObjectKey | None = Field(default=None, min_length=1)
     start_datetime: TorontoDatetime | None = Field(default=None)
     end_datetime: TorontoDatetime | None = Field(default=None)
@@ -176,7 +192,9 @@ class EventUpdate(SQLModel):
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
 
-    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @field_validator(
+        "event_status", "registration_type", "max_waitlist", "sign_up_mode", mode="before"
+    )
     @classmethod
     def reject_null_required_fields(cls, value: object) -> object:
         if value is None:

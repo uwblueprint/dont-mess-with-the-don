@@ -13,7 +13,7 @@ from app.models.check_in import (
     CheckInStatusRead,
     CheckInWindowState,
 )
-from app.models.enum import EventRegistrationTypeEnum
+from app.models.enum import EventRegistrationTypeEnum, EventStatusEnum
 from app.models.event import Event
 from app.models.user import User
 from app.services.implementations.check_in_service import (
@@ -22,6 +22,7 @@ from app.services.implementations.check_in_service import (
     InvalidCheckInTokenError,
     toronto_now,
 )
+from app.utilities.publishing import UNPUBLISHED
 
 # Token-gated check-in for any logged-in user (the token comes from the event's QR code)
 router = APIRouter(prefix="/events", tags=["check-in"])
@@ -31,11 +32,19 @@ async def _get_event_or_raise(
     check_in_service: CheckInService, session: AsyncSession, event_id: UUID, token: str
 ) -> Event:
     try:
-        return await check_in_service.get_event_for_check_in(session, event_id, token)
+        event = await check_in_service.get_event_for_check_in(session, event_id, token)
     except EventNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
     except InvalidCheckInTokenError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
+    drop_in = event.registration_type == EventRegistrationTypeEnum.DROPIN
+    if event.event_status in UNPUBLISHED or (
+        drop_in and event.event_status != EventStatusEnum.PUBLISHED
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="This event isn't open for check-in"
+        )
+    return event
 
 
 @router.get("/{event_id}/check-in", response_model=CheckInStatusRead)

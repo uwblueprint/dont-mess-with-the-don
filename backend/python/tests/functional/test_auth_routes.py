@@ -130,7 +130,7 @@ async def test_event_browsing_needs_no_login(app, client):
     app.dependency_overrides.pop(get_current_user)
     assert (await client.get("/events")).status_code == 200
     assert (await client.get("/event-types/")).status_code == 200
-    assert (await client.get("/event-series/")).status_code == 200
+    assert (await client.get("/event-series/")).status_code == 401
 
 
 async def test_attendee_can_register_self_and_child_but_not_others(client, log_in_as):

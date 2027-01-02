@@ -2,20 +2,26 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from app.models.enum import EventStatusEnum
 from app.models.event import Event, EventCreate, EventUpdate
 from app.models.event_type import EventType
 from app.services.implementations.check_in_service import toronto_now
 from app.services.implementations.waitlist_service import WaitlistService
+from app.utilities.publishing import UNPUBLISHED, check_publish_at
 from app.utilities.registration_window import check_event_window
 from app.utilities.spots import get_spot_counts, lock_event
 
 
 class RegistrationTypeLockedError(ValueError):
     """The registration type can't change because someone is already registered."""
+
+
+class UnpublishRefusedError(ValueError):
+    """The event can't go back to draft or scheduled because people have signed up."""
 
 
 class EventService:
@@ -101,6 +107,7 @@ class EventService:
             else:
                 data["notification_body"] = provided.strip()
             event = Event(**data)
+            check_publish_at(event, toronto_now(), rescheduled=True)
             session.add(event)
             await session.commit()
             await session.refresh(event)
@@ -129,11 +136,21 @@ class EventService:
                     raise RegistrationTypeLockedError(
                         "The registration type can't change once someone has registered"
                     )
+            new_status = update_data.get("event_status", event.event_status)
+            if new_status in UNPUBLISHED and event.event_status not in UNPUBLISHED:
+                counts = (await get_spot_counts(session, [event_id]))[event_id]
+                if counts.accepted or counts.waitlisted:
+                    raise UnpublishRefusedError(
+                        "People have signed up for this event. Cancel it instead"
+                    )
             if "notification_body" in update_data:
                 body = update_data["notification_body"]
                 update_data["notification_body"] = (body.strip() or None) if body else None
+            previous_publish_at = event.publish_at
             for field, value in update_data.items():
                 setattr(event, field, value)
+            rescheduled = event.publish_at != previous_publish_at
+            check_publish_at(event, toronto_now(), rescheduled=rescheduled)
             check_event_window(
                 event.registration_type,
                 event.registration_opens_at,
@@ -168,3 +185,20 @@ class EventService:
             self.logger.error(f"Failed to delete event: {error!s}")
             await session.rollback()
             raise error
+
+    async def publish_due_events(self, session: AsyncSession, now: datetime) -> int:
+        """Publish every scheduled event whose `publish_at` has passed. Returns how many.
+
+        One statement, so if staff are saving an event, Postgres waits and checks it again.
+        """
+        result = await session.execute(
+            update(Event)
+            .where(
+                col(Event.event_status) == EventStatusEnum.SCHEDULED, col(Event.publish_at) <= now
+            )
+            .values(event_status=EventStatusEnum.PUBLISHED, publish_at=None)
+            .returning(col(Event.id))
+        )
+        published = len(result.all())
+        await session.commit()
+        return published

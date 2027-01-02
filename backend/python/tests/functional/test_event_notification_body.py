@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
 from app.models import register_models
+from app.models.enum import EventStatusEnum
 from app.models.event import Event, EventCreate
 from app.models.event_type import EventType
 from app.services.implementations.event_service import EventService
@@ -190,7 +191,7 @@ def _event_row(event_type_id: UUID, event_id: UUID, body: str, created_at: datet
         description="Two events saved at the same moment.",
         location="Toronto",
         max_attendees=10,
-        event_status="published",
+        event_status=EventStatusEnum.PUBLISHED,
         event_type_id=event_type_id,
         headline_image_key="headline-images/headline.jpg",
         start_datetime=datetime(2026, 7, 15, 10, 0, 0),

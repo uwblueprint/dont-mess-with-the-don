@@ -1,4 +1,5 @@
-from datetime import datetime, time
+import re
+from datetime import date, datetime, time
 from typing import Self
 from uuid import UUID, uuid4
 
@@ -10,12 +11,13 @@ from sqlmodel import Column, Field, SQLModel
 from app.utilities.registration_window import check_default_window
 
 from .base import BaseModel
-from .enum import EventRegistrationTypeEnum, SignUpModeEnum
+from .enum import EventRegistrationTypeEnum, EventSeriesStatusEnum, SignUpModeEnum
 from .object_key import ObjectKey
 
 # Rules the recurring-event job can expand safely (see validate_recurrence)
 ALLOWED_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}
 TIME_OF_DAY_PARTS = {"BYHOUR", "BYMINUTE", "BYSECOND"}
+BAD_UNTIL = re.compile(r"UNTIL=(?!\d{8}T\d{6}(;|$))", re.IGNORECASE)
 
 
 class EventSeriesBase(SQLModel):
@@ -33,9 +35,19 @@ class EventSeriesBase(SQLModel):
     max_attendees: int = Field(ge=0)
     max_waitlist: int = Field(ge=0)
     event_type_id: UUID | None = Field(default=None, foreign_key="event_types.id")
-    event_status: str = Field(min_length=1, max_length=255)
+    event_status: EventSeriesStatusEnum = Field(
+        sa_column=Column(
+            Enum(
+                EventSeriesStatusEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="eventseriesstatusenum",
+            ),
+            nullable=False,
+        ),
+    )
     headline_image_key: ObjectKey = Field(min_length=1)
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
+    starts_on: date | None = Field(default=None)
     start_time: time
     end_time: time
     notes: list[str] = Field(default_factory=list, sa_column=Column(ARRAY(String)))
@@ -72,8 +84,13 @@ class EventSeriesBase(SQLModel):
         Only DAILY, WEEKLY, MONTHLY or YEARLY with INTERVAL >= 1: shorter frequencies
         create thousands of events, and INTERVAL=0 never finishes expanding. DTSTART
         and BYHOUR/BYMINUTE/BYSECOND aren't allowed because the job anchors each
-        series at its own created_at date and start_time.
+        series at its starts_on (or created_at) date and start_time. UNTIL needs a
+        time because a bare date means midnight, which drops that day's event.
         """
+        if BAD_UNTIL.search(value.strip()):
+            raise ValueError(
+                "UNTIL needs a date and a time in Toronto time, for example 20270601T235959"
+            )
         try:
             rrulestr(value, dtstart=datetime(2000, 1, 1))
         # IndexError: dateutil raises it for a DTSTART line with no RRULE
@@ -137,9 +154,10 @@ class EventSeriesUpdate(SQLModel):
     max_attendees: int | None = Field(default=None, ge=0)
     max_waitlist: int | None = Field(default=None, ge=0)
     event_type_id: UUID | None = Field(default=None, foreign_key="event_types.id")
-    event_status: str | None = Field(default=None, min_length=1, max_length=255)
+    event_status: EventSeriesStatusEnum | None = Field(default=None)
     headline_image_key: ObjectKey | None = Field(default=None, min_length=1)
     waiver_template_id: UUID | None = Field(default=None, foreign_key="waiver_template.id")
+    starts_on: date | None = Field(default=None)
     start_time: time | None = Field(default=None)
     end_time: time | None = Field(default=None)
     notes: list[str] | None = Field(default=None)
@@ -156,7 +174,9 @@ class EventSeriesUpdate(SQLModel):
             return value
         return EventSeriesBase.validate_recurrence(value)
 
-    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @field_validator(
+        "event_status", "registration_type", "max_waitlist", "sign_up_mode", mode="before"
+    )
     @classmethod
     def reject_null_required_fields(cls, value: object) -> object:
         if value is None:

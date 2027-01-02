@@ -526,3 +526,65 @@ async def test_drop_in_check_in_opens_15_minutes_before(app, client):
     act_as(app, user)
 
     assert (await check_in(client, event_id, token)).status_code == 409
+
+
+@pytest.mark.parametrize("status", ["draft", "scheduled", "cancelled", "completed"])
+async def test_drop_in_check_in_needs_a_published_event(app, client, admin_override, status):
+    event_id, token = await create_event(
+        client,
+        toronto_now() + timedelta(minutes=10),
+        registration_type="dropin",
+        event_status=status,
+        publish_at=(toronto_now() + timedelta(minutes=5)).isoformat(),
+    )
+    user = await create_user(client, email="drop_in@example.com")
+
+    for role in UserRole:
+        act_as(app, user, role)
+        shown = await client.get(f"/events/{event_id}/check-in", params={"token": token})
+        for response in (shown, await check_in(client, event_id, token)):
+            assert response.status_code == 409
+            assert response.json() == {"detail": "This event isn't open for check-in"}
+    assert await attendance_rows(app, client, admin_override, event_id) == []
+
+
+# --- Events that aren't published ---
+
+
+@pytest.mark.parametrize("status", ["draft", "scheduled"])
+async def test_hidden_event_has_no_check_in(app, client, client_session, admin_override, status):
+    event_id, token = await create_event(
+        client,
+        toronto_now() + timedelta(minutes=10),
+        event_status=status,
+        publish_at=(toronto_now() + timedelta(minutes=5)).isoformat(),
+    )
+    user = await create_user(client, email="early_bird@example.com")
+    await add_registration(client_session, user["id"], event_id, "accepted")
+    act_as(app, user)
+
+    shown = await client.get(f"/events/{event_id}/check-in", params={"token": token})
+    for response in (shown, await check_in(client, event_id, token)):
+        assert response.status_code == 409
+        assert "Hockey Night" not in response.text
+    wrong = await client.get(f"/events/{event_id}/check-in", params={"token": "wrong"})
+    for response in (wrong, await check_in(client, event_id, "wrong")):
+        assert response.status_code == 403
+        assert response.json() == {"detail": "Invalid check-in token"}
+    assert await attendance_rows(app, client, admin_override, event_id) == []
+
+
+@pytest.mark.parametrize("status", ["cancelled", "completed"])
+async def test_accepted_people_can_check_in_after_publishing_ends(
+    app, client, client_session, status
+):
+    event_id, token = await create_event(
+        client, toronto_now() + timedelta(minutes=10), event_status=status
+    )
+    user = await create_user(client, email="accepted@example.com")
+    await add_registration(client_session, user["id"], event_id, "accepted")
+    act_as(app, user)
+
+    response = await check_in(client, event_id, token)
+
+    assert results(response) == [(user["id"], "checked_in")]
