@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,8 +28,12 @@ class IConfirmationRequestService(ABC):
         pass
 
     @abstractmethod
-    async def add_for_registration_if_required(
-        self, session: AsyncSession, registration: Registration
+    async def add_for_group(
+        self,
+        session: AsyncSession,
+        registrations: list[Registration],
+        *,
+        confirmed_at: datetime | None,
     ) -> None:
         pass
 

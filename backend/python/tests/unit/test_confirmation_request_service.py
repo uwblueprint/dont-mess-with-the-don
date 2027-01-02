@@ -1,13 +1,11 @@
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.confirmation_requests import ConfirmationRequest, ConfirmationRequestCreate
-from app.models.registration import Registration
+from app.models.confirmation_requests import ConfirmationRequestCreate
 from app.services.implementations.confirmation_request_service import (
     ConfirmationRequestAlreadyExistsError,
     ConfirmationRequestService,
@@ -84,73 +82,32 @@ EVENT_START = datetime(2026, 12, 15, 10, 0, 0)
 
 
 @pytest.mark.parametrize(
-    ("signed_up_before_event", "expected_deadline"),
+    ("sent_before_event", "time_to_reply"),
     [
-        # Early signup: the usual deadline, 72h before the event
-        (timedelta(days=14), EVENT_START - timedelta(hours=72)),
-        # Exactly 96h before: 72h-before and 24h-after-signup are the same moment
-        (timedelta(hours=96), EVENT_START - timedelta(hours=72)),
-        # 80h before: 72h-before would leave only 8h, so they get 24h after signup
-        (timedelta(hours=80), EVENT_START - timedelta(hours=56)),
-        # 48h before: 72h-before has already passed, so 24h after signup
-        (timedelta(hours=48), EVENT_START - timedelta(hours=24)),
-        # Exactly 24h before: 24h after signup is the event start
-        (timedelta(hours=24), EVENT_START),
-        # 10h before: 24h after signup is past the event, so capped at the event start
-        (timedelta(hours=10), EVENT_START),
+        (timedelta(days=14), timedelta(hours=48)),
+        # The last moment with the full 48h, which ends 24h before the event
+        (timedelta(hours=72), timedelta(hours=48)),
+        # Still due 24h before the event
+        (timedelta(hours=60), timedelta(hours=36)),
+        # 24h before the event is also half the time that's left
+        (timedelta(hours=48), timedelta(hours=24)),
+        # Half the time that's left
+        (timedelta(hours=47), timedelta(hours=23.5)),
+        (timedelta(hours=1), timedelta(minutes=30)),
     ],
 )
-def test_calculate_confirmation_deadline(
-    signed_up_before_event: timedelta, expected_deadline: datetime
-):
-    deadline = calculate_confirmation_deadline(
-        event_start=EVENT_START, signed_up_at=EVENT_START - signed_up_before_event
-    )
+def test_calculate_confirmation_deadline(sent_before_event: timedelta, time_to_reply: timedelta):
+    sent_at = EVENT_START - sent_before_event
 
-    assert deadline == expected_deadline
+    deadline = calculate_confirmation_deadline(event_start=EVENT_START, sent_at=sent_at)
+
+    assert deadline == sent_at + time_to_reply
 
 
 @pytest.mark.parametrize("hours_before_event", [24 * 30, 100, 73, 48, 25, 24, 12, 1])
 def test_confirmation_deadline_is_never_passed_or_after_event_start(hours_before_event: int):
-    signed_up_at = EVENT_START - timedelta(hours=hours_before_event)
+    sent_at = EVENT_START - timedelta(hours=hours_before_event)
 
-    deadline = calculate_confirmation_deadline(event_start=EVENT_START, signed_up_at=signed_up_at)
+    deadline = calculate_confirmation_deadline(event_start=EVENT_START, sent_at=sent_at)
 
-    assert signed_up_at < deadline <= EVENT_START
-
-
-async def test_late_signup_request_uses_deadline_from_signup_time():
-    signed_up_at = EVENT_START - timedelta(hours=48)
-    registration = Registration(
-        id=7,
-        user_id=42,
-        event_instance_id=uuid4(),
-        status="accepted",
-        created_at=signed_up_at,
-    )
-    session = AsyncMock(spec=AsyncSession)
-    session.add = Mock()
-    session.get.return_value = Mock(start_datetime=EVENT_START)
-    service = ConfirmationRequestService(Mock())
-    service.strike_service.requires_confirmation = AsyncMock(return_value=True)  # type: ignore[method-assign]
-
-    await service.add_for_registration_if_required(session, registration)
-
-    session.add.assert_called_once()
-    request = session.add.call_args.args[0]
-    assert isinstance(request, ConfirmationRequest)
-    assert request.registration_id == 7
-    assert request.deadline == signed_up_at + timedelta(hours=24)
-
-
-async def test_signup_without_two_active_strikes_creates_no_request():
-    registration = Registration(id=8, user_id=43, event_instance_id=uuid4(), status="accepted")
-    session = AsyncMock(spec=AsyncSession)
-    session.add = Mock()
-    service = ConfirmationRequestService(Mock())
-    service.strike_service.requires_confirmation = AsyncMock(return_value=False)  # type: ignore[method-assign]
-
-    await service.add_for_registration_if_required(session, registration)
-
-    service.strike_service.requires_confirmation.assert_awaited_once_with(session, 43)
-    session.add.assert_not_called()
+    assert sent_at < deadline <= EVENT_START

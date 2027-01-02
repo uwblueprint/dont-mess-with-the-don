@@ -40,6 +40,12 @@ class IRegistrationService(ABC):
         pass
 
     @abstractmethod
+    async def cancel_registration(
+        self, session: AsyncSession, registration_id: int, now: datetime | None = None
+    ) -> Registration | None:
+        pass
+
+    @abstractmethod
     async def update_registration(
         self,
         session: AsyncSession,

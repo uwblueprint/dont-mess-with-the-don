@@ -12,6 +12,7 @@ from app.models.registration import RegistrationCreate, RegistrationRead, Regist
 from app.models.user import User
 from app.services.implementations.check_in_service import EventNotFoundError
 from app.services.implementations.registration_service import (
+    RegistrationChangeRefusedError,
     RegistrationService,
     SignUpRefusedError,
     UserNotFoundError,
@@ -101,6 +102,35 @@ async def create_registrations(
         ) from e
 
 
+@router.post("/{registration_id}/cancel", response_model=RegistrationRead)
+async def cancel_registration(
+    registration_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    registration_service: RegistrationService = Depends(get_registration_service),
+) -> RegistrationRead:
+    """Cancel your own or your child's registration (admins: anyone's) before the event starts"""
+    registration = await registration_service.get_registration(session, registration_id)
+    if registration:
+        await ensure_can_act_for(session, current_user, registration.user_id)
+        try:
+            registration = await registration_service.cancel_registration(session, registration_id)
+        except RegistrationChangeRefusedError as e:
+            raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
+        except Exception as e:
+            raise HTTPException(
+                status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="An unexpected error occurred",
+            ) from e
+
+    if not registration:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail=f"Registration with id {registration_id} not found",
+        )
+    return RegistrationRead.model_validate(registration)
+
+
 @router.patch(
     "/{registration_id}", response_model=RegistrationRead, dependencies=[Depends(require_admin)]
 )
@@ -115,6 +145,8 @@ async def update_registration(
         updated_registration = await registration_service.update_registration(
             session, registration_id, registration
         )
+    except RegistrationChangeRefusedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -147,6 +179,8 @@ async def delete_registration(
     """Delete an existing registration"""
     try:
         success = await registration_service.delete_registration(session, registration_id)
+    except RegistrationChangeRefusedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,

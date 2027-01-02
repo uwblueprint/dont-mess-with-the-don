@@ -1,33 +1,42 @@
 import logging
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_
+from sqlalchemy import delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from app.config import settings
+from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import (
     EventRegistrationTypeEnum,
     RegistrationStatusEnum,
+    ShownStatusEnum,
     SignUpModeEnum,
     StrikeReasonEnum,
 )
 from app.models.event import Event
+from app.models.event_type import EventType
 from app.models.form_submission import FormSubmission
 from app.models.registration import Registration, RegistrationCreate, RegistrationUpdate
+from app.models.strike import Strike
 from app.models.user import User
 from app.services.implementations.check_in_service import EventNotFoundError, toronto_now
 from app.services.implementations.confirmation_request_service import ConfirmationRequestService
 from app.services.implementations.strike_service import StrikeService
+from app.services.implementations.waitlist_service import WaitlistService
 from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.registration_service import IRegistrationService
+from app.utilities.shown_status import shown_status
 from app.utilities.spots import get_spot_counts, lock_event, place_for
 
 
 class SignUpRefusedError(ValueError):
     """The event's rules don't allow this sign-up."""
+
+
+class RegistrationChangeRefusedError(ValueError):
+    """The registration or its event is no longer in a state that allows this change."""
 
 
 class UserNotFoundError(LookupError):
@@ -41,6 +50,7 @@ class RegistrationService(IRegistrationService):
         self.logger = logger
         self.confirmation_request_service = ConfirmationRequestService(logger)
         self.strike_service = StrikeService(logger)
+        self.waitlist_service = WaitlistService(logger)
         self.waiver_service = WaiverService()
 
     async def get_registrations(
@@ -131,11 +141,6 @@ class RegistrationService(IRegistrationService):
                 for user_id in user_ids
             ]
             session.add_all(registrations)
-            await session.flush()
-            for registration in registrations:
-                await self.confirmation_request_service.add_for_registration_if_required(
-                    session, registration
-                )
             await session.commit()
             return registrations
         except (EventNotFoundError, UserNotFoundError, SignUpRefusedError):
@@ -225,21 +230,68 @@ class RegistrationService(IRegistrationService):
         )
         return {submission.user_id: submission.id for submission in result.scalars()}
 
+    async def _lock_registration(
+        self, session: AsyncSession, registration_id: int
+    ) -> tuple[Registration, Event] | None:
+        """The registration as it is once its event is locked, or None if it doesn't exist."""
+        result = await session.execute(
+            select(Registration.event_instance_id).where(Registration.id == registration_id)
+        )
+        event_id = result.scalar_one_or_none()
+        event = await lock_event(session, event_id) if event_id else None
+        # It may have changed, or been deleted, while waiting for the lock
+        registration = await session.get(Registration, registration_id, populate_existing=True)
+        if event is None or registration is None:
+            self.logger.warning(f"Registration with id {registration_id} not found")
+            return None
+        return registration, event
+
+    async def cancel_registration(
+        self, session: AsyncSession, registration_id: int, now: datetime | None = None
+    ) -> Registration | None:
+        """Cancel one person's registration before the event, and give their spot away.
+
+        The caller must already have checked that the current user may act for them.
+        """
+        now = now or toronto_now()
+        try:
+            locked = await self._lock_registration(session, registration_id)
+            if locked is None:
+                return None
+            registration, event = locked
+            if registration.status == RegistrationStatusEnum.CANCELLED:
+                raise RegistrationChangeRefusedError("This registration is already cancelled")
+            if event.start_datetime <= now:
+                raise RegistrationChangeRefusedError("This event has already started")
+            registration.cancelled_at = now
+            await self._record_cancellation(session, registration, event, now)
+            await self.waitlist_service.fill_spots(session, event, now)
+            await session.commit()
+            return registration
+        except RegistrationChangeRefusedError:
+            await session.rollback()
+            raise
+        except Exception as error:
+            self.logger.error(f"Failed to cancel registration: {error!s}")
+            await session.rollback()
+            raise error
+
     async def update_registration(
         self,
         session: AsyncSession,
         registration_id: int,
         registration_data: RegistrationUpdate,
     ) -> Registration | None:
-        """Update existing registration"""
-        try:
-            statement = select(Registration).where(Registration.id == registration_id)
-            result = await session.execute(statement)
-            registration = result.scalars().first()
+        """Update existing registration.
 
-            if not registration:
-                self.logger.warning(f"Registration with id {registration_id} not found")
+        Accepting someone from the waitlist accepts everyone waiting in their group.
+        """
+        now = toronto_now()
+        try:
+            locked = await self._lock_registration(session, registration_id)
+            if locked is None:
                 return None
+            registration, event = locked
 
             # Enforce status transitions: waitlist -> accepted -> cancelled
             if (
@@ -258,19 +310,20 @@ class RegistrationService(IRegistrationService):
                         f"to {registration_data.status.value}"
                     )
 
-            is_cancelling = (
-                registration_data.status == RegistrationStatusEnum.CANCELLED
-                and registration.status != RegistrationStatusEnum.CANCELLED
-            )
-
             update_data = registration_data.model_dump(exclude_unset=True)
+            changes_status = registration_data.status not in (None, registration.status)
+            if changes_status:
+                del update_data["status"]
             for field, value in update_data.items():
                 setattr(registration, field, value)
+            registration.updated_at = now
 
-            if is_cancelling:
-                await self._record_cancellation(session, registration)
-
-            registration.updated_at = datetime.now(ZoneInfo("America/Toronto")).replace(tzinfo=None)
+            if changes_status:
+                if registration_data.status == RegistrationStatusEnum.CANCELLED:
+                    await self._record_cancellation(session, registration, event, now)
+                    await self.waitlist_service.fill_spots(session, event, now)
+                else:
+                    await self._accept_group(session, registration, event, now)
 
             await session.commit()
             await session.refresh(registration)
@@ -280,34 +333,86 @@ class RegistrationService(IRegistrationService):
             await session.rollback()
             raise error
 
-    async def _record_cancellation(self, session: AsyncSession, registration: Registration) -> None:
-        """Set cancelled_at and is_late_cancellation, and stage a strike if it was late."""
-        now = toronto_now()
-        cancelled_at = registration.cancelled_at or now
-        registration.cancelled_at = cancelled_at
-
-        event = await session.get(Event, registration.event_instance_id)
-        late_cutoff = timedelta(hours=settings.strike_late_cancellation_hours)
-        registration.is_late_cancellation = (
-            event is not None and event.start_datetime - cancelled_at < late_cutoff
+    async def _accept_group(
+        self, session: AsyncSession, registration: Registration, event: Event, now: datetime
+    ) -> None:
+        """Accept everyone waiting in this person's group, with nothing left to confirm."""
+        if event.event_status != "published" or event.start_datetime <= now:
+            raise RegistrationChangeRefusedError("This event has started or isn't published")
+        result = await session.execute(
+            select(Registration).where(
+                Registration.group_id == registration.group_id,
+                Registration.status == RegistrationStatusEnum.WAITLIST,
+            )
         )
-        if event is not None and registration.is_late_cancellation:
+        group = list(result.scalars())
+        counts = (await get_spot_counts(session, [event.id]))[event.id]
+        if len(group) > event.max_attendees - counts.accepted:
+            raise RegistrationChangeRefusedError("There aren't enough spots for this group")
+        for member in group:
+            member.status = RegistrationStatusEnum.ACCEPTED
+            member.updated_at = now
+        await self.confirmation_request_service.add_for_group(session, group, confirmed_at=now)
+
+    async def _record_cancellation(
+        self, session: AsyncSession, registration: Registration, event: Event, now: datetime
+    ) -> None:
+        """Cancel the registration, and stage a strike if they gave up a spot late.
+
+        There's no strike if they were waitlisted or still had to confirm.
+        """
+        result = await session.execute(
+            select(ConfirmationRequest).where(
+                ConfirmationRequest.registration_id == registration.id
+            )
+        )
+        had_a_spot = shown_status(registration, event, result.scalars().first()) in (
+            ShownStatusEnum.ACCEPTED,
+            ShownStatusEnum.CONFIRMED,
+        )
+        event_type = (
+            await session.get(EventType, event.event_type_id) if event.event_type_id else None
+        )
+        late_cutoff = timedelta(
+            hours=event_type.cancellation_cutoff_hours
+            if event_type
+            else settings.strike_late_cancellation_hours
+        )
+
+        registration.status = RegistrationStatusEnum.CANCELLED
+        registration.cancelled_at = registration.cancelled_at or now
+        registration.updated_at = now
+        registration.is_late_cancellation = (
+            event.event_status != "cancelled"
+            and event.start_datetime - registration.cancelled_at < late_cutoff
+        )
+        if registration.is_late_cancellation and had_a_spot:
             await self.strike_service.add_registration_strike(
                 session, registration, event, StrikeReasonEnum.LATE_CANCELLATION, now
             )
 
     async def delete_registration(self, session: AsyncSession, registration_id: int) -> bool:
-        """Delete registration by ID"""
+        """Delete registration by ID, unless it has a strike"""
         try:
-            statement = select(Registration).where(Registration.id == registration_id)
-            result = await session.execute(statement)
-            registration = result.scalars().first()
-
-            if not registration:
-                self.logger.warning(f"Registration with id {registration_id} not found")
+            locked = await self._lock_registration(session, registration_id)
+            if locked is None:
                 return False
+            registration, event = locked
+            strike = await session.execute(
+                select(Strike.id).where(Strike.registration_id == registration_id)
+            )
+            if strike.first() is not None:
+                raise RegistrationChangeRefusedError(
+                    "This registration has a strike. Cancel it instead"
+                )
 
+            await session.execute(
+                delete(ConfirmationRequest).where(
+                    col(ConfirmationRequest.registration_id) == registration_id
+                )
+            )
             await session.delete(registration)
+            await self.waitlist_service.fill_spots(session, event, toronto_now())
             await session.commit()
             return True
         except Exception as error:
