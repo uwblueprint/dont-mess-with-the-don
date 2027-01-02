@@ -13,6 +13,7 @@ from app.models.enum import RegistrationStatusEnum, UserRole
 from app.models.event import Event, EventCreate, EventUpdate
 from app.models.registration import Registration
 from app.models.user import User
+from app.services.implementations.event_service import SeriesEventDeleteRefusedError
 
 BASE = "/events"
 
@@ -246,6 +247,15 @@ async def test_delete_event_returns_204(client, event_service):
 
     assert response.status_code == 204
     assert event_service.delete_event_calls == [event_id]
+
+
+async def test_delete_event_its_series_would_create_again_returns_409(client, event_service):
+    event_service.delete_event_error = SeriesEventDeleteRefusedError("Cancel the event instead")
+
+    response = await client.delete(f"{BASE}/{uuid4()}")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Cancel the event instead"
 
 
 async def test_delete_nonexistent_event_returns_404(client, event_service):

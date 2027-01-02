@@ -1,17 +1,19 @@
 import logging
-from datetime import datetime
+from datetime import datetime, time
 from uuid import UUID
 
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from app.models.enum import EventRegistrationTypeEnum, EventStatusEnum
+from app.models.enum import EventRegistrationTypeEnum, EventSeriesStatusEnum, EventStatusEnum
 from app.models.event import Event, EventCreate, EventUpdate
+from app.models.event_series import EventSeries
 from app.models.event_type import EventType
 from app.services.implementations.check_in_service import toronto_now
 from app.services.implementations.waitlist_service import WaitlistService
 from app.utilities.publishing import UNPUBLISHED, check_publish_at
+from app.utilities.recurrence import occurrence_datetimes, starts_without_an_event
 from app.utilities.registration_window import check_event_window
 from app.utilities.spots import get_spot_counts, lock_event
 
@@ -22,6 +24,10 @@ class RegistrationTypeLockedError(ValueError):
 
 class LotteryDrawRefusedError(ValueError):
     """The lottery can't be drawn, or already was."""
+
+
+class SeriesEventDeleteRefusedError(ValueError):
+    """The event's series would create it again, so it can't be deleted."""
 
 
 class UnpublishRefusedError(ValueError):
@@ -150,6 +156,8 @@ class EventService:
             if "notification_body" in update_data:
                 body = update_data["notification_body"]
                 update_data["notification_body"] = (body.strip() or None) if body else None
+            if update_data.get("event_series_id", event.event_series_id) != event.event_series_id:
+                event.series_date = None
             previous_publish_at = event.publish_at
             for field, value in update_data.items():
                 setattr(event, field, value)
@@ -213,6 +221,13 @@ class EventService:
                 self.logger.error(f"Event with id {event_id} not found")
                 return False
 
+            if event.event_series_id is not None:
+                series = await session.get_one(EventSeries, event.event_series_id)
+                if await _would_be_created_again(session, event, series, toronto_now()):
+                    raise SeriesEventDeleteRefusedError(
+                        "This event's series would create it again. Cancel the event instead"
+                    )
+
             await session.delete(event)
             await session.commit()
             return True
@@ -237,3 +252,24 @@ class EventService:
         published = len(result.all())
         await session.commit()
         return published
+
+
+async def _would_be_created_again(
+    session: AsyncSession, event: Event, series: EventSeries, now: datetime
+) -> bool:
+    """Whether the recurring-event job would make this event again if it was deleted."""
+    if not series.is_active or series.event_status != EventSeriesStatusEnum.PUBLISHED:
+        return False
+    day = event.series_date or event.start_datetime.date()
+    try:
+        starts = occurrence_datetimes(
+            series,
+            max(now, datetime.combine(day, time.min)),
+            datetime.combine(day, time.max),
+        )
+    except (TypeError, ValueError):
+        # The job skips a series with an invalid rule
+        return False
+    if event.series_date is None:
+        starts = [start for start in starts if start == event.start_datetime]
+    return bool(await starts_without_an_event(session, series, starts, ignoring=event.id))
