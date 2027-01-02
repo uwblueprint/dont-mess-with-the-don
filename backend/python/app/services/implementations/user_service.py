@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from sqlmodel import select
+from sqlmodel import col, select
 from sqlmodel.sql.expression import SelectOfScalar
 
 from app.models.enum import UserProfileType
@@ -26,13 +26,13 @@ class UserService(IUserService):
 
     async def get_users(self, session: AsyncSession) -> list[User]:
         """Get all users"""
-        statement = select(User)
+        statement = select(User).where(col(User.deleted_at).is_(None))
         result = await session.execute(statement)
         return list(result.scalars().all())
 
     async def get_user(self, session: AsyncSession, user_id: int) -> User | None:
         """Get user by ID"""
-        statement = select(User).where(User.id == user_id)
+        statement = select(User).where(User.id == user_id, col(User.deleted_at).is_(None))
         result = await session.execute(statement)
         user = result.scalars().first()
 
@@ -61,7 +61,7 @@ class UserService(IUserService):
         statement = (
             select(User)
             .options(selectinload(User.children))  # type: ignore[arg-type]
-            .where(User.id == user_id)
+            .where(User.id == user_id, col(User.deleted_at).is_(None))
         )
         result = await session.execute(statement)
         user = result.scalars().first()
@@ -70,7 +70,7 @@ class UserService(IUserService):
             self.logger.warning(f"User with id {user_id} not found")
             return None
 
-        return user.children
+        return [child for child in user.children if child.deleted_at is None]
 
     async def create_user(self, session: AsyncSession, user_data: UserCreate) -> User:
         """Create new user"""
@@ -129,7 +129,7 @@ class UserService(IUserService):
     ) -> User | None:
         """Update existing user"""
         try:
-            result = await session.execute(_locked_user(user_id))
+            result = await session.execute(locked_user(user_id))
             user = result.scalars().first()
 
             if not user:
@@ -161,7 +161,7 @@ class UserService(IUserService):
     async def delete_user(self, session: AsyncSession, user_id: int) -> bool:
         """Delete user by ID"""
         try:
-            result = await session.execute(_locked_user(user_id))
+            result = await session.execute(locked_user(user_id))
             user = result.scalars().first()
 
             if not user:
@@ -179,11 +179,14 @@ class UserService(IUserService):
             raise error
 
 
-def _locked_user(user_id: int) -> SelectOfScalar[User]:
-    """Loads the user as they are now and locks their row until the transaction ends"""
+def locked_user(user_id: int) -> SelectOfScalar[User]:
+    """Loads the user as they are now and locks their row until the transaction ends.
+
+    Nobody if they deleted their account.
+    """
     return (
         select(User)
-        .where(User.id == user_id)
+        .where(User.id == user_id, col(User.deleted_at).is_(None))
         .with_for_update()
         # Without this, an already loaded user would keep their values from before the lock
         .execution_options(populate_existing=True)

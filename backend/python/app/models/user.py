@@ -105,6 +105,8 @@ class User(UserBase, BaseModel, table=True):
             nullable=False,
         ),
     )
+    # Set when they delete their account. Only what analytics counts is left on the row
+    deleted_at: datetime | None = Field(default=None)
 
     guardian: Optional["User"] = Relationship(
         back_populates="children",

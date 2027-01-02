@@ -166,7 +166,14 @@ class RegistrationService(IRegistrationService):
             raise SignUpRefusedError("Registration has closed")
 
     async def _get_people(self, session: AsyncSession, user_ids: list[int]) -> list[User]:
-        result = await session.execute(select(User).where(col(User.id).in_(user_ids)))
+        result = await session.execute(
+            select(User)
+            .where(col(User.id).in_(user_ids), col(User.deleted_at).is_(None))
+            # Nobody can delete their account until this sign-up is saved. Parents first, like
+            # deleting does, so the two can't deadlock
+            .order_by(col(User.guardian_id).is_not(None), col(User.id))
+            .with_for_update(read=True, key_share=True)
+        )
         users = {user.id: user for user in result.scalars()}
         for user_id in user_ids:
             if user_id not in users:
@@ -276,6 +283,28 @@ class RegistrationService(IRegistrationService):
             await session.rollback()
             raise error
 
+    async def cancel_for_deleted_people(
+        self, session: AsyncSession, events: list[Event], user_ids: list[int], now: datetime
+    ) -> None:
+        """Cancel these people's registrations without strikes, and give their spots away.
+
+        The caller has locked the events, and commits.
+        """
+        for event in events:
+            result = await session.execute(
+                select(Registration)
+                .where(
+                    Registration.event_instance_id == event.id,
+                    col(Registration.user_id).in_(user_ids),
+                    Registration.status != RegistrationStatusEnum.CANCELLED,
+                )
+                .order_by(col(Registration.id))
+            )
+            for registration in result.scalars():
+                await self._record_cancellation(session, registration, event, now, strike=False)
+            # Once, so a waiting family can get a whole family's spots
+            await self.waitlist_service.fill_spots(session, event, now)
+
     async def update_registration(
         self,
         session: AsyncSession,
@@ -355,11 +384,17 @@ class RegistrationService(IRegistrationService):
         await self.confirmation_request_service.add_for_group(session, group, confirmed_at=now)
 
     async def _record_cancellation(
-        self, session: AsyncSession, registration: Registration, event: Event, now: datetime
+        self,
+        session: AsyncSession,
+        registration: Registration,
+        event: Event,
+        now: datetime,
+        *,
+        strike: bool = True,
     ) -> None:
         """Cancel the registration, and stage a strike if they gave up a spot late.
 
-        There's no strike if they were waitlisted or still had to confirm.
+        There's no strike if they were waitlisted or still had to confirm, or without `strike`.
         """
         result = await session.execute(
             select(ConfirmationRequest).where(
@@ -386,7 +421,7 @@ class RegistrationService(IRegistrationService):
             event.event_status != "cancelled"
             and event.start_datetime - registration.cancelled_at < late_cutoff
         )
-        if registration.is_late_cancellation and had_a_spot:
+        if strike and registration.is_late_cancellation and had_a_spot:
             await self.strike_service.add_registration_strike(
                 session, registration, event, StrikeReasonEnum.LATE_CANCELLATION, now
             )

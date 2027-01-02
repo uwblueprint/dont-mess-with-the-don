@@ -2,6 +2,7 @@ import logging
 from functools import lru_cache
 
 from app.config import Settings, settings
+from app.services.implementations.account_deletion_service import AccountDeletionService
 from app.services.implementations.analytics_service import AnalyticsService
 from app.services.implementations.attendance_service import AttendanceService
 from app.services.implementations.check_in_service import CheckInService
@@ -69,6 +70,13 @@ def get_user_service() -> UserService:
     """Get user service instance"""
     logger = get_logger()
     return UserService(logger)
+
+
+@lru_cache
+def get_account_deletion_service() -> AccountDeletionService:
+    """Get account deletion service instance"""
+    logger = get_logger()
+    return AccountDeletionService(logger)
 
 
 @lru_cache

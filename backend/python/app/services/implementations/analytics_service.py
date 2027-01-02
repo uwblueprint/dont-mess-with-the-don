@@ -58,7 +58,7 @@ class AnalyticsService:
 
     async def get_summary(self, session: AsyncSession, now: datetime) -> AnalyticsSummary:
         events = await self.get_past_events(session, now)
-        people = await self.get_people(session, now, PeopleFilters())
+        people = await self.get_people(session, now, PeopleFilters(), include_deleted=True)
         with_sign_up = [
             event for event in events if event.registration_type != EventRegistrationTypeEnum.DROPIN
         ]
@@ -128,12 +128,20 @@ class AnalyticsService:
         return events[0]
 
     async def get_people(
-        self, session: AsyncSession, now: datetime, filters: PeopleFilters
+        self,
+        session: AsyncSession,
+        now: datetime,
+        filters: PeopleFilters,
+        *,
+        include_deleted: bool = False,
     ) -> list[PersonRead]:
         """Everyone with a profile except staff, by last name."""
-        result = await session.execute(
+        statement = (
             select(User).where(User.role != UserRole.ADMIN).options(joinedload(User.guardian))  # type: ignore[arg-type]
         )
+        if not include_deleted:
+            statement = statement.where(col(User.deleted_at).is_(None))
+        result = await session.execute(statement)
         attended, missed = await self._get_outcomes(session, now)
         people = await self._read_people(session, now, result.scalars(), attended, missed)
         return sorted(
@@ -151,7 +159,7 @@ class AnalyticsService:
     ) -> PersonDetailRead:
         """One person, and every past event they came to or missed, newest first."""
         user = await session.get(User, user_id, options=[joinedload(User.guardian)])  # type: ignore[arg-type]
-        if user is None:
+        if user is None or user.deleted_at is not None:
             raise PersonNotFoundError(f"User with id {user_id} not found")
         attended, missed = await self._get_outcomes(session, now, user_id)
         [person] = await self._read_people(session, now, [user], attended, missed)

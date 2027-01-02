@@ -60,6 +60,7 @@ class MyEventsService:
             )
             .where(
                 or_(col(User.id) == caller.id, col(User.guardian_id) == caller.id),
+                col(User.deleted_at).is_(None),
                 col(Event.end_datetime) >= now,
                 col(Event.event_status).not_in(UNPUBLISHED),
                 col(Attendance.attended_at).is_(None),
@@ -106,6 +107,7 @@ class MyEventsService:
             .join(Event, col(Event.id) == col(Attendance.event_instance_id))
             .where(
                 or_(col(User.id) == caller.id, col(User.guardian_id) == caller.id),
+                col(User.deleted_at).is_(None),
                 col(Attendance.attended_at).is_not(None),
             )
             .order_by(
