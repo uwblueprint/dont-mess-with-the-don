@@ -2,6 +2,7 @@ import logging
 from functools import lru_cache
 
 from app.config import Settings, settings
+from app.services.implementations.analytics_service import AnalyticsService
 from app.services.implementations.attendance_service import AttendanceService
 from app.services.implementations.check_in_service import CheckInService
 from app.services.implementations.confirmation_request_service import ConfirmationRequestService
@@ -124,6 +125,13 @@ def get_roster_service() -> RosterService:
     """Get roster service instance"""
     logger = get_logger()
     return RosterService(logger)
+
+
+@lru_cache
+def get_analytics_service() -> AnalyticsService:
+    """Get analytics service instance"""
+    logger = get_logger()
+    return AnalyticsService(logger)
 
 
 @lru_cache
