@@ -251,7 +251,7 @@ def recipients(sent: list[dict]) -> list[str]:
             "accepted",
             ACCEPTED,
             START - 2 * DAY,
-            "reminder/{}",
+            "reminder/{}/2027-03-13T10:00:00",
             "Reminder: River Cleanup is coming up",
             "See you soon!",
         ),
@@ -412,6 +412,23 @@ async def test_reminder_timing(make_cleanup, join, run, marks):
     assert await run(START - HOUR) == []
 
     assert await marks(group) == [(ACCEPTED, due_at)]
+
+
+@pytest.mark.parametrize("last", [None, ACCEPTED])
+async def test_an_event_moved_later_gets_a_new_reminder(make_cleanup, join, run, last):
+    event = await make_cleanup()
+    await join(event, emailed_status=last)
+    [first] = await run(START - 2 * DAY)
+
+    event.start_datetime, event.end_datetime = START + DAY, START + DAY + 3 * HOUR
+
+    assert await run(START - DAY - SECOND) == []
+    [second] = await run(START - DAY)
+    assert second["subject"] == "Reminder: River Cleanup is coming up"
+    assert "When: Sunday, March 14, 2027, 10:00 AM" in second["text"]
+    # Resend drops an email that reuses a key within 24 hours
+    assert second["idempotency_key"] != first["idempotency_key"]
+    assert await run(START + 23 * HOUR) == []
 
 
 @pytest.mark.parametrize("last", [None, WAITLISTED])

@@ -5,6 +5,7 @@ import pytest
 from sqlmodel import select
 
 from app.config import settings
+from app.models.attendance import Attendance
 from app.models.enum import RegistrationStatusEnum, StrikeReasonEnum
 from app.models.registration import RegistrationUpdate
 from app.models.strike import Strike
@@ -89,6 +90,48 @@ async def test_cancelling_48_hours_or_more_before_gives_no_strike(
     assert updated.cancelled_at == NOW
     assert updated.is_late_cancellation is False
     assert await _strikes(db_session) == []
+
+
+@pytest.mark.parametrize("hours_before_start", [0.2, -24])
+@pytest.mark.parametrize("came", [True, False])
+async def test_cancelling_someone_who_came_gives_no_strike(
+    db_session, service, accepted_registration, hours_before_start, came
+):
+    registration = await accepted_registration(hours_before_start)
+    db_session.add(
+        Attendance(
+            user_id=registration.user_id,
+            event_instance_id=registration.event_instance_id,
+            attended_at=NOW if came else None,
+        )
+    )
+    await db_session.commit()
+
+    updated = await service.update_registration(db_session, registration.id, CANCELLED)
+
+    assert updated is not None
+    assert updated.status == RegistrationStatusEnum.CANCELLED
+    assert len(await _strikes(db_session)) == (0 if came else 1)
+
+
+async def test_other_check_ins_do_not_stop_the_strike(
+    db_session, service, make_user, make_event, make_registration
+):
+    user, other = await make_user(), await make_user()
+    event = await make_event(start=NOW + timedelta(hours=0.2))
+    other_event = await make_event(start=NOW - timedelta(days=7))
+    registration = await make_registration(user, event)
+    db_session.add_all(
+        [
+            Attendance(user_id=other.id, event_instance_id=event.id, attended_at=NOW),
+            Attendance(user_id=user.id, event_instance_id=other_event.id, attended_at=NOW),
+        ]
+    )
+    await db_session.commit()
+
+    await service.update_registration(db_session, registration.id, CANCELLED)
+
+    assert len(await _strikes(db_session)) == 1
 
 
 async def test_cancellation_uses_supplied_cancelled_at(db_session, service, accepted_registration):

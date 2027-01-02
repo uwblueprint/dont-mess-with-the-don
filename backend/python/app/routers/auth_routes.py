@@ -13,7 +13,11 @@ from app.models import get_session
 from app.models.user import User, UserRead, UserRegister, UserSelfUpdate, UserUpdate
 from app.serializers.user import user_read
 from app.services.implementations.account_deletion_service import AccountDeletionService
-from app.services.implementations.user_service import ProfilePicKeyError, UserService
+from app.services.implementations.user_service import (
+    AlreadyUsedError,
+    ProfilePicKeyError,
+    UserService,
+)
 from app.services.interfaces.storage_service import IStorageService
 
 # Must be included before user_routes, or GET /users/me matches /users/{user_id}
@@ -70,6 +74,8 @@ async def update_me(
         )
     except ProfilePicKeyError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
+    except AlreadyUsedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

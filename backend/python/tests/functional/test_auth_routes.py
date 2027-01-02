@@ -118,6 +118,51 @@ async def test_update_me_only_changes_allowed_fields(client, log_in_as):
     assert data["guardian_id"] is None
 
 
+@pytest.mark.parametrize("field", ["first_name", "last_name", "date_of_birth"])
+async def test_update_me_keeps_what_sign_up_needs(client, log_in_as, field):
+    log_in_as()
+    await client.post("/auth/register", json=REGISTER_BODY)
+
+    response = await client.patch("/users/me", json={field: None})
+
+    assert response.status_code == 422
+    assert (await client.get("/users/me")).json()[field] is not None
+
+
+async def test_update_me_with_used_phone_returns_409(client, log_in_as):
+    await client.post(
+        "/users/", json={"email": "other@example.com", "phone_number": "416-555-0100"}
+    )
+    log_in_as()
+    await client.post("/auth/register", json=REGISTER_BODY)
+
+    response = await client.patch("/users/me", json={"phone_number": "416-555-0100"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Phone number 416-555-0100 is already in use"
+    assert (await client.get("/users/me")).json()["phone_number"] == "416-555-0199"
+    same = {"phone_number": "416-555-0199", "city": "Toronto"}
+    assert (await client.patch("/users/me", json=same)).status_code == 200
+
+
+async def test_a_child_can_have_their_parents_phone(client, log_in_as):
+    log_in_as()
+    await client.post("/auth/register", json=REGISTER_BODY)
+    child = {
+        "first_name": "Ben",
+        "last_name": "Lee",
+        "date_of_birth": "2018-01-01",
+        "guardian_relationship": "Parent",
+    }
+    created = await client.post("/users/me/children", json=child)
+
+    response = await client.patch(
+        f"/users/me/children/{created.json()['id']}", json={"phone_number": "416-555-0199"}
+    )
+
+    assert response.status_code == 200
+
+
 async def test_attendee_gets_403_on_admin_routes(client, log_in_as):
     log_in_as()
     await client.post("/auth/register", json=REGISTER_BODY)

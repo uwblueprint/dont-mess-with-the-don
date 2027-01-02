@@ -18,6 +18,14 @@ class ProfilePicKeyError(ValueError):
     """The picture isn't one that was uploaded for this person."""
 
 
+class AlreadyUsedError(ValueError):
+    """Someone else's profile has this email address or phone number."""
+
+
+class HasChildrenError(ValueError):
+    """Children's profiles still point to this person."""
+
+
 class UserService(IUserService):
     """Service for managing users"""
 
@@ -96,18 +104,7 @@ class UserService(IUserService):
         if await self.get_user_by_firebase_uid(session, firebase_uid):
             raise ValueError("This account already has a profile")
 
-        # Like the email index, only default profiles count: a guardian's phone
-        # number can also be on their children's profiles
-        default_profiles = select(User).where(User.profile_type == UserProfileType.DEFAULT)
-        result = await session.execute(default_profiles.where(User.email == email))
-        if result.scalars().first():
-            raise ValueError(f"Email {email} is already in use")
-        if user_data.phone_number:
-            result = await session.execute(
-                default_profiles.where(User.phone_number == user_data.phone_number)
-            )
-            if result.scalars().first():
-                raise ValueError(f"Phone number {user_data.phone_number} is already in use")
+        await self._check_not_used(session, email, user_data.phone_number)
 
         try:
             user = User(**user_data.model_dump(), email=email, firebase_uid=firebase_uid)
@@ -124,6 +121,23 @@ class UserService(IUserService):
             await session.rollback()
             raise error
 
+    async def _check_not_used(
+        self, session: AsyncSession, email: str | None, phone_number: str | None
+    ) -> None:
+        # Like the email index, only default profiles count: a guardian's phone
+        # number can also be on their children's profiles
+        default_profiles = select(User).where(User.profile_type == UserProfileType.DEFAULT)
+        if email:
+            result = await session.execute(default_profiles.where(User.email == email))
+            if result.scalars().first():
+                raise AlreadyUsedError(f"Email {email} is already in use")
+        if phone_number:
+            result = await session.execute(
+                default_profiles.where(User.phone_number == phone_number)
+            )
+            if result.scalars().first():
+                raise AlreadyUsedError(f"Phone number {phone_number} is already in use")
+
     async def update_user(
         self, session: AsyncSession, user_id: int, user_data: UserUpdate
     ) -> User | None:
@@ -137,6 +151,13 @@ class UserService(IUserService):
                 return None
 
             update_data = user_data.model_dump(exclude_unset=True)
+            if user.profile_type == UserProfileType.DEFAULT:
+                email, phone = update_data.get("email"), update_data.get("phone_number")
+                await self._check_not_used(
+                    session,
+                    email if email != user.email else None,
+                    phone if phone != user.phone_number else None,
+                )
             old_pic = user.profile_pic_key
             new_pic = update_data.get("profile_pic_key", old_pic)
             if new_pic != old_pic:
@@ -159,7 +180,7 @@ class UserService(IUserService):
             raise error
 
     async def delete_user(self, session: AsyncSession, user_id: int) -> bool:
-        """Delete user by ID"""
+        """Delete user by ID, unless children's profiles point to them"""
         try:
             result = await session.execute(locked_user(user_id))
             user = result.scalars().first()
@@ -167,6 +188,12 @@ class UserService(IUserService):
             if not user:
                 self.logger.warning(f"User with id {user_id} not found")
                 return False
+
+            children = await session.execute(
+                select(User.id).where(User.guardian_id == user_id, col(User.deleted_at).is_(None))
+            )
+            if children.first() is not None:
+                raise HasChildrenError("Delete this person's children first")
 
             if user.profile_pic_key:
                 note_unused_files(session, {user.profile_pic_key})

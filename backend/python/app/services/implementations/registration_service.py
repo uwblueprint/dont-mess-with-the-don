@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from app.config import settings
+from app.models.attendance import Attendance
 from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import (
     EventRegistrationTypeEnum,
@@ -394,7 +395,8 @@ class RegistrationService(IRegistrationService):
     ) -> None:
         """Cancel the registration, and stage a strike if they gave up a spot late.
 
-        There's no strike if they were waitlisted or still had to confirm, or without `strike`.
+        There's no strike if they were waitlisted, still had to confirm or are checked in, or
+        without `strike`.
         """
         result = await session.execute(
             select(ConfirmationRequest).where(
@@ -421,7 +423,19 @@ class RegistrationService(IRegistrationService):
             event.event_status != "cancelled"
             and event.start_datetime - registration.cancelled_at < late_cutoff
         )
-        if strike and registration.is_late_cancellation and had_a_spot:
+        checked_in = await session.execute(
+            select(Attendance.id).where(
+                Attendance.user_id == registration.user_id,
+                Attendance.event_instance_id == event.id,
+                col(Attendance.attended_at).is_not(None),
+            )
+        )
+        if (
+            strike
+            and registration.is_late_cancellation
+            and had_a_spot
+            and checked_in.first() is None
+        ):
             await self.strike_service.add_registration_strike(
                 session, registration, event, StrikeReasonEnum.LATE_CANCELLATION, now
             )
