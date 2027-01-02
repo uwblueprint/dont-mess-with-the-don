@@ -13,6 +13,7 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
     3. Import and register it here
     """
     from .event_generation_jobs import generate_recurring_events
+    from .publishing_jobs import publish_scheduled_events
     from .strike_jobs import issue_no_show_strikes
 
     scheduler_service.add_cron_job(
@@ -25,4 +26,9 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
         issue_no_show_strikes,
         job_id="issue_no_show_strikes",
         minute="*/15",
+    )
+    scheduler_service.add_cron_job(
+        publish_scheduled_events,
+        job_id="publish_scheduled_events",
+        minute="*/5",
     )

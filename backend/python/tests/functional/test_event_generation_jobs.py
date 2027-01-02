@@ -1,13 +1,14 @@
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
+import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlmodel import SQLModel, select
+from sqlmodel import SQLModel, col, select
 
 from app import models
 from app.config import settings
-from app.models.enum import EventRegistrationTypeEnum, SignUpModeEnum
+from app.models.enum import EventRegistrationTypeEnum, EventSeriesStatusEnum, SignUpModeEnum
 from app.models.event import Event
 from app.models.event_series import EventSeries
 from app.models.event_type import EventType
@@ -181,3 +182,69 @@ async def test_generated_events_inherit_registration_settings(job_session_maker,
         assert event.max_children is None
         assert event.registration_opens_at is None
         assert event.registration_closes_at is None
+
+
+async def generated_starts(job_session_maker, now: datetime) -> list[datetime]:
+    """Run the job, then return every event's start."""
+    await generate_recurring_events(now)
+    async with job_session_maker() as session:
+        result = await session.execute(
+            select(Event.start_datetime).order_by(col(Event.start_datetime))
+        )
+        return list(result.scalars())
+
+
+async def test_series_ends_with_an_event_on_the_last_day(job_session_maker):
+    async with job_session_maker() as session:
+        session.add(make_series(recurrence="FREQ=DAILY;UNTIL=20260103T235959"))
+        await session.commit()
+
+    assert await generated_starts(job_session_maker, datetime(2026, 1, 2, 8)) == [
+        datetime(2026, 1, 2, 9),
+        datetime(2026, 1, 3, 9),
+    ]
+
+
+async def test_draft_series_creates_nothing_until_published(job_session_maker, monkeypatch):
+    monkeypatch.setattr(settings, "event_generation_horizon_days", 1)
+    series = make_series(event_status="draft")
+    async with job_session_maker() as session:
+        session.add(series)
+        await session.commit()
+
+    async def set_status(status: EventSeriesStatusEnum) -> None:
+        async with job_session_maker() as session:
+            stored = await session.get(EventSeries, series.id)
+            stored.event_status = status
+            await session.commit()
+
+    assert await generate_recurring_events(datetime(2026, 1, 2, 9)) == 0
+
+    await set_status(EventSeriesStatusEnum.PUBLISHED)
+    assert await generate_recurring_events(datetime(2026, 1, 2, 9)) == 2
+
+    await set_status(EventSeriesStatusEnum.DRAFT)
+    assert await generate_recurring_events(datetime(2026, 1, 3, 9)) == 0
+    async with job_session_maker() as session:
+        events = list((await session.execute(select(Event))).scalars())
+    assert [event.event_status for event in events] == ["published", "published"]
+
+
+@pytest.mark.parametrize(
+    ("starts_on", "expected_days"),
+    [
+        # created_at is Thursday January 1
+        (None, [15, 29]),
+        (date(2026, 1, 20), [20]),
+        (date(2025, 12, 25), [8, 22]),
+    ],
+)
+async def test_starts_on(job_session_maker, monkeypatch, starts_on, expected_days):
+    monkeypatch.setattr(settings, "event_generation_horizon_days", 28)
+    async with job_session_maker() as session:
+        session.add(make_series(recurrence="FREQ=WEEKLY;INTERVAL=2", starts_on=starts_on))
+        await session.commit()
+
+    assert await generated_starts(job_session_maker, datetime(2026, 1, 2, 8)) == [
+        datetime(2026, 1, day, 9) for day in expected_days
+    ]

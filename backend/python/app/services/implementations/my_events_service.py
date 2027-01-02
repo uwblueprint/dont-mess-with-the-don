@@ -21,6 +21,7 @@ from app.models.my_events import (
 from app.models.registration import Registration
 from app.models.user import User
 from app.services.interfaces.storage_service import IStorageService
+from app.utilities.publishing import UNPUBLISHED
 from app.utilities.shown_status import shown_status
 
 
@@ -60,6 +61,7 @@ class MyEventsService:
             .where(
                 or_(col(User.id) == caller.id, col(User.guardian_id) == caller.id),
                 col(Event.end_datetime) >= now,
+                col(Event.event_status).not_in(UNPUBLISHED),
                 col(Attendance.attended_at).is_(None),
             )
             .order_by(

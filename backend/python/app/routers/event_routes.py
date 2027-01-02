@@ -21,6 +21,7 @@ from app.dependencies.services import (
     get_waiver_service,
 )
 from app.models import get_session
+from app.models.enum import EventStatusEnum
 from app.models.event import EventCheckInLink, EventCreate, EventRead, EventUpdate
 from app.models.form_submission import FormSubmissionRead
 from app.models.user import User
@@ -28,11 +29,16 @@ from app.models.waiver_signed import EventWaiverRead
 from app.models.waiver_template import WaiverTemplate
 from app.serializers.event import event_read
 from app.serializers.waiver_template import waiver_template_read
-from app.services.implementations.event_service import EventService, RegistrationTypeLockedError
+from app.services.implementations.event_service import (
+    EventService,
+    RegistrationTypeLockedError,
+    UnpublishRefusedError,
+)
 from app.services.implementations.form_submission_service import FormSubmissionService
 from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities.photo_access import get_event_ids_with_visible_photos
+from app.utilities.publishing import PublishAtError, can_see_event
 from app.utilities.registration_window import RegistrationWindowError
 from app.utilities.spots import get_spot_counts
 
@@ -41,7 +47,7 @@ router = APIRouter(prefix="/events", tags=["events"])
 
 @router.get("", response_model=list[EventRead])
 async def get_events(
-    status: str | None = None,
+    status: EventStatusEnum | None = None,
     event_type: UUID | None = None,
     location: str | None = None,
     starts_after: date | None = None,
@@ -51,7 +57,7 @@ async def get_events(
     storage: IStorageService = Depends(get_storage_service),
     current_user: User | None = Depends(get_optional_user),
 ) -> list[EventRead]:
-    """Retrieve all events"""
+    """Retrieve all events. Drafts and scheduled events are only for admins"""
     try:
         starts_after_datetime = (
             datetime.combine(starts_after, time.min) if starts_after is not None else None
@@ -67,6 +73,7 @@ async def get_events(
             starts_after=starts_after_datetime,
             starts_before=starts_before_datetime,
         )
+        events = [e for e in events if can_see_event(current_user, e)]
         event_ids = [e.id for e in events]
         # Post-event photos only for admins and each event's attendees
         visible_photo_event_ids = await get_event_ids_with_visible_photos(
@@ -101,6 +108,10 @@ async def create_event(
     try:
         created_event = await event_service.create_event(session, event)
         return event_read(created_event, storage, include_photos=True)
+    except PublishAtError as e:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
+        ) from e
     except Exception as e:
         raise HTTPException(
             status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
@@ -117,7 +128,7 @@ async def get_event(
 ) -> EventRead:
     """Get a single event by ID"""
     event = await event_service.get_event(session, event_id)
-    if not event:
+    if not event or not can_see_event(current_user, event):
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail=f"Event with id {event_id} not found",
@@ -196,7 +207,7 @@ async def get_event_waiver(
         user_id = current_user.id
     await ensure_can_act_for(session, current_user, user_id)
     event = await event_service.get_event(session, event_id)
-    if not event:
+    if not event or not can_see_event(current_user, event):
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail=f"Event with id {event_id} not found",
@@ -223,11 +234,11 @@ async def update_event(
     """Update an existing event"""
     try:
         updated_event = await event_service.update_event(session, event_id, event)
-    except RegistrationWindowError as e:
+    except (RegistrationWindowError, PublishAtError) as e:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         ) from e
-    except RegistrationTypeLockedError as e:
+    except (RegistrationTypeLockedError, UnpublishRefusedError) as e:
         raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
     if not updated_event:
         raise HTTPException(

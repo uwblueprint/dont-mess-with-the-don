@@ -2,6 +2,11 @@ import uuid
 
 import pytest
 
+from app.dependencies.auth import get_current_user
+from app.models.enum import UserRole
+from app.models.user import User
+from app.routers import event_series_routes
+
 BASE = "/event-series/"
 
 
@@ -14,7 +19,7 @@ def _test_payload(**overrides):
         "location": "Test Location",
         "max_attendees": 10,
         "max_waitlist": 5,
-        "event_status": "active",
+        "event_status": "published",
         "headline_image_key": "headline-images/test.png",
         "start_time": "10:00:00",
         "end_time": "12:00:00",
@@ -155,3 +160,84 @@ async def test_event_series_has_no_post_event_photos(client):
     assert not [field for field in body if field.startswith("post_event_photo")]
     listed = (await client.get(BASE)).json()
     assert not [field for item in listed for field in item if field.startswith("post_event_photo")]
+
+
+async def test_series_are_admin_only(app, client):
+    created = await client.post(BASE, json=_test_payload())
+    urls = (BASE, f"{BASE}{created.json()['id']}")
+
+    app.dependency_overrides[get_current_user] = lambda: User(id=1, role=UserRole.ATTENDEE)
+    assert [(await client.get(url)).status_code for url in urls] == [403, 403]
+
+    app.dependency_overrides.pop(get_current_user)
+    assert [(await client.get(url)).status_code for url in urls] == [401, 401]
+
+
+@pytest.mark.parametrize(
+    "recurrence",
+    [
+        "FREQ=WEEKLY;UNTIL=20270601",
+        "FREQ=WEEKLY;UNTIL=20270601;BYDAY=SA",
+        "freq=weekly;until=20270601",
+        "FREQ=WEEKLY;UNTIL=20270601T235959Z",
+        "FREQ=WEEKLY;UNTIL=2027-06-01",
+    ],
+)
+async def test_until_needs_a_time(client, recurrence):
+    created = await client.post(BASE, json=_test_payload())
+
+    for response in (
+        await client.post(BASE, json=_test_payload(recurrence=recurrence)),
+        await client.patch(f"{BASE}{created.json()['id']}", json={"recurrence": recurrence}),
+    ):
+        assert response.status_code == 422
+        assert "for example 20270601T235959" in response.json()["detail"][0]["msg"]
+
+
+@pytest.mark.parametrize(
+    "recurrence",
+    [
+        "FREQ=WEEKLY;UNTIL=20270601T235959",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270601T235959;BYDAY=SA",
+        "freq=weekly;until=20270601t235959",
+    ],
+)
+async def test_until_with_a_time_returns_201(client, recurrence):
+    response = await client.post(BASE, json=_test_payload(recurrence=recurrence))
+    assert response.status_code == 201
+
+
+async def test_starts_on_can_be_set_and_cleared(client):
+    created = await client.post(BASE, json=_test_payload(starts_on="2027-02-01"))
+    assert created.json()["starts_on"] == "2027-02-01"
+    url = f"{BASE}{created.json()['id']}"
+
+    for starts_on in ("2027-03-01", None):
+        assert (await client.patch(url, json={"starts_on": starts_on})).status_code == 200
+        assert (await client.get(url)).json()["starts_on"] == starts_on
+
+
+async def test_publishing_a_series_creates_its_events_right_away(client, monkeypatch):
+    runs = []
+
+    async def generate():
+        runs.append(1)
+
+    monkeypatch.setattr(event_series_routes, "generate_recurring_events", generate)
+
+    draft = await client.post(BASE, json=_test_payload(event_status="draft"))
+    url = f"{BASE}{draft.json()['id']}"
+    for quiet in ({"name": "Renamed"}, {"event_status": "draft"}):
+        assert (await client.patch(url, json=quiet)).status_code == 200
+    refused = {"event_status": "published", "registration_closes_hours_before": None}
+    assert (await client.patch(url, json=refused)).status_code == 422
+    missing = await client.patch(f"{BASE}{uuid.uuid4()}", json={"event_status": "published"})
+    assert missing.status_code == 404
+    assert runs == []
+
+    assert (await client.patch(url, json={"event_status": "published"})).status_code == 200
+    assert len(runs) == 1
+    assert (await client.patch(url, json={"name": "Renamed again"})).status_code == 200
+    assert len(runs) == 1
+    assert (await client.post(BASE, json=_test_payload())).status_code == 201
+    assert len(runs) == 2

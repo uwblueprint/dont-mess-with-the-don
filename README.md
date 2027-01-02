@@ -310,7 +310,7 @@ Logins are handled by Firebase Auth (the dev project is `dmwtd-dev`). The fronte
 
 - Right after signing up with Firebase, the frontend calls `POST /auth/register` once to create the profile. People under 16 are rejected (a guardian registers them), and an email or phone number already on a profile gets a 409. `GET /users/me` returns the profile, including `role` (`attendee` or `admin`).
 - 401 means the token is missing or invalid. 403 means the account has no profile yet, or isn't allowed to do that.
-- Browsing events, event types and event series is public. Anyone logged in can register themselves or their children for an event, cancel those registrations, and submit forms for them (feedback only for events that person attended, once per event). Everything else is admin-only.
+- Browsing events and event types is public, except draft and scheduled events, which only admins can see. Anyone logged in can register themselves or their children for an event, cancel those registrations, and submit forms for them (feedback only for events that person attended, once per event). Everything else is admin-only.
 - Nobody can make themselves an admin through the API. To make your local account one:
   `docker exec -it don-db psql -U postgres -d dmwtd -c "UPDATE users SET role='admin' WHERE email='you@example.com';"`
 - To call protected routes from Swagger (`/docs`):

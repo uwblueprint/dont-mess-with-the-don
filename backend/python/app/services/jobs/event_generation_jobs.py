@@ -1,4 +1,4 @@
-"""Generate dated events from active recurring event series."""
+"""Generate dated events from active, published recurring event series."""
 
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -9,6 +9,7 @@ from sqlmodel import col, select
 from app import models
 from app.config import settings
 from app.dependencies.services import get_event_service, get_logger
+from app.models.enum import EventSeriesStatusEnum, EventStatusEnum
 from app.models.event import Event
 from app.models.event_series import EventSeries
 
@@ -19,9 +20,9 @@ def _local_now() -> datetime:
 
 
 def _series_start(series: EventSeries, fallback: datetime) -> datetime:
-    """Use the series creation date as the RRULE anchor and its configured start time."""
-    anchor = series.created_at or fallback
-    return datetime.combine(anchor.date(), series.start_time)
+    """Anchor the RRULE at `starts_on`, or else the creation date, and the start time."""
+    anchor = series.starts_on or (series.created_at or fallback).date()
+    return datetime.combine(anchor, series.start_time)
 
 
 def occurrence_datetimes(
@@ -49,7 +50,7 @@ def _event_from_series(
         description=series.description,
         location=series.location,
         max_attendees=series.max_attendees,
-        event_status=series.event_status,
+        event_status=EventStatusEnum.PUBLISHED,
         event_type_id=series.event_type_id,
         headline_image_key=series.headline_image_key,
         start_datetime=start_datetime,
@@ -72,8 +73,8 @@ def _event_from_series(
 async def generate_recurring_events(now: datetime | None = None) -> int:
     """Create missing event instances through the configured rolling horizon.
 
-    ``event_series.recurrence`` is an RFC 5545 RRULE.  A series is anchored to
-    its creation date and configured start time; the rule's occurrences are then
+    ``event_series.recurrence`` is an RFC 5545 RRULE.  A series is anchored to its
+    ``starts_on`` (or creation) date and start time; the rule's occurrences are then
     generated from the current time through the configured horizon.  Existing
     ``(event_series_id, start_datetime)`` pairs are skipped, so this is safe to
     run repeatedly.
@@ -89,8 +90,15 @@ async def generate_recurring_events(now: datetime | None = None) -> int:
 
     try:
         async with models.async_session_maker_instance() as session:
+            # Locked so two runs at once take turns instead of both adding the same events
             result = await session.execute(
-                select(EventSeries).where(col(EventSeries.is_active).is_(True))
+                select(EventSeries)
+                .where(
+                    col(EventSeries.is_active).is_(True),
+                    EventSeries.event_status == EventSeriesStatusEnum.PUBLISHED,
+                )
+                .order_by(col(EventSeries.id))
+                .with_for_update()
             )
             series_list = result.scalars().all()
 

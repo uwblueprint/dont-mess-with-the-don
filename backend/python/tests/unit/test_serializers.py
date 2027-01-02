@@ -67,7 +67,7 @@ def test_event_series_and_type_headlines_are_public():
         location="l",
         max_attendees=1,
         max_waitlist=0,
-        event_status="active",
+        event_status="published",
         headline_image_key="headline-images/s.jpg",
         start_time=datetime(2026, 1, 1, 10).time(),
         end_time=datetime(2026, 1, 1, 12).time(),
