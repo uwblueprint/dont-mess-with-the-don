@@ -44,10 +44,11 @@ def make_event(**overrides) -> Event:
     return Event(**data)
 
 
-def test_event_headline_is_public_and_keys_are_hidden():
+def test_event_headline_is_public_and_keys_are_hidden_by_default():
     body = event_read(make_event(), STORAGE).model_dump(mode="json")
     assert body["headline_image_url"] == "https://public.test/headline-images/h.jpg"
-    assert not [field for field in body if field.endswith(("_key", "_keys"))]
+    keys = {field: body[field] for field in body if field.endswith(("_key", "_keys"))}
+    assert keys == {"headline_image_key": None, "post_event_photo_keys": None}
 
 
 def test_event_photos_only_with_include_photos():

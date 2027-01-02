@@ -84,7 +84,7 @@ class EventTypeCreate(EventTypeBase):
 class EventTypeRead(EventTypeBase):
     """EventType response model"""
 
-    headline_image_key: str = Field(exclude=True)  # keys are internal and excluded from output
+    headline_image_key: str | None  # type: ignore[assignment]  # only for admins
     headline_image_url: str
     id: UUID
 
@@ -113,7 +113,9 @@ class EventTypeUpdate(SQLModel):
     def _validate_form_json(cls, value: dict | None) -> dict | None:
         return validate_form_json(value)
 
-    @field_validator("registration_type", "max_waitlist", "sign_up_mode", mode="before")
+    @field_validator(
+        "registration_type", "max_waitlist", "sign_up_mode", "headline_image_key", mode="before"
+    )
     @classmethod
     def reject_null_required_fields(cls, value: object) -> object:
         if value is None:

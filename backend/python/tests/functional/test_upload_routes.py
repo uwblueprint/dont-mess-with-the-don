@@ -362,11 +362,17 @@ async def test_event_update_rejects_more_than_photo_limit(client, event):
     assert response.status_code == 422
 
 
-async def test_patch_null_photo_list_clears_photos(client, session, event):
-    event.post_event_photo_keys = [f"events/{event.id}/photos/a.jpg"]
+async def test_patch_null_photo_list_is_refused(client, session, event):
+    """People who aren't admins get null, so it must not count as an empty list"""
+    photos = [f"events/{event.id}/photos/a.jpg"]
+    event.post_event_photo_keys = photos
     await session.commit()
+    path = f"/events/{event.id}"
 
-    patched = await client.patch(f"/events/{event.id}", json={"post_event_photo_keys": None})
+    assert (await client.patch(path, json={"post_event_photo_keys": None})).status_code == 422
+    assert (await client.get(path)).json()["post_event_photo_keys"] == photos
+
+    patched = await client.patch(path, json={"post_event_photo_keys": []})
     assert patched.status_code == 200
     assert patched.json()["post_event_photo_urls"] == []
 

@@ -344,14 +344,14 @@ async def test_get_event_by_id_does_not_expose_check_in_token(client, event_serv
     assert "secret-token-detail" not in response.text
 
 
-async def test_event_response_resolves_urls_and_hides_keys(client, event_service):
+async def test_event_response_resolves_urls_and_gives_admins_the_keys(client, event_service):
     body = (await client.get(BASE)).json()[0]
     assert body["headline_image_url"] == "https://public.test/headline-images/headline.jpg"
     assert body["post_event_photo_urls"] == [
         "https://private.test/events/e1/upload.jpg?expires=3600"
     ]
-    assert "headline_image_key" not in body
-    assert "post_event_photo_keys" not in body
+    assert body["headline_image_key"] == "headline-images/headline.jpg"
+    assert body["post_event_photo_keys"] == ["events/e1/upload.jpg"]
 
 
 async def test_anonymous_event_response_omits_post_event_photos(app, client, event_service):
