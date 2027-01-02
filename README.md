@@ -298,8 +298,9 @@ Nothing is emailed from a request. A job runs every 5 minutes (`send_due_emails`
 - after a sign-up: they're in, on the waitlist, or entered in the lottery
 - when they get a spot, or a lottery is drawn without them getting one
 - 48 hours before the event, as a reminder (skipped if they got their spot later than that)
+- when they get a strike, or one is removed
 
-A family gets one email. People who still have to confirm their spot get none of these until they answer. `registrations.emailed_status` and `reminder_sent_at` remember what was sent. An email that fails is tried again in the next run, until the event starts. At Resend's limit (100 emails a day on the free plan) the run stops, and the rest go out in a later one.
+A family gets one email. People who still have to confirm their spot get none of these until they answer. `registrations.emailed_status` and `reminder_sent_at`, and `strikes.emailed_active`, remember what was sent. An email that fails is tried again in the next run, until the event starts or the strike expires. At Resend's limit (100 emails a day on the free plan) the run stops, and the rest go out in a later one.
 
 The wording is in `backend/python/app/utilities/email_texts.py`.
 

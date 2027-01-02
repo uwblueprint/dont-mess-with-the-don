@@ -5,7 +5,11 @@ from datetime import datetime
 from html import escape
 
 from app.config import settings
+from app.models.enum import StrikeReasonEnum
 from app.models.event import Event
+from app.models.strike import Strike
+from app.models.user import User
+from app.services.implementations.strike_service import STRIKES_REQUIRING_CONFIRMATION
 
 
 @dataclass(frozen=True)
@@ -19,7 +23,7 @@ class EmailText:
     @property
     def text(self) -> str:
         links = "\n".join(f"{label}: {url}" for label, url in self.links)
-        return "\n\n".join([*self.paragraphs, links])
+        return "\n\n".join(filter(None, [*self.paragraphs, links]))
 
     @property
     def html(self) -> str:
@@ -38,8 +42,7 @@ class EventDetails:
 
     @property
     def name(self) -> str:
-        """On one line, so it can go in a subject"""
-        return " ".join(self.event.name.split())
+        return _one_line(self.event.name)
 
     @property
     def summary(self) -> str:
@@ -64,6 +67,33 @@ class EventDetails:
     def links(self) -> list[tuple[str, str]]:
         waiver = [("Read the waiver", self.waiver_url)] if self.waiver_url else []
         return [self.event_link, *waiver]
+
+
+@dataclass(frozen=True)
+class StrikeDetails:
+    """A strike, and how many active ones the account holder has."""
+
+    strike: Strike
+    event: Event | None
+    # Only if the strike was for their child
+    child: User | None
+    active_count: int
+
+    @property
+    def for_event(self) -> str:
+        return f" for {_one_line(self.event.name)}" if self.event else ""
+
+    @property
+    def event_and_day(self) -> str:
+        if self.event is None:
+            return ""
+        return f"{_one_line(self.event.name)} on {_day(self.event.start_datetime)}"
+
+    @property
+    def whose(self) -> str:
+        if self.child is None:
+            return "your"
+        return f"{self.child.first_name or 'your child'}'s"
 
 
 def lottery_entry(details: EventDetails) -> EmailText:
@@ -131,6 +161,71 @@ def reminder(details: EventDetails) -> EmailText:
         paragraphs=["See you soon!", details.summary, *details.staff_message],
         links=details.links,
     )
+
+
+def strike_given(details: StrikeDetails) -> EmailText:
+    limit = STRIKES_REQUIRING_CONFIRMATION
+    rule = "you'll need to confirm your spot before each event, or you'll lose it."
+    if details.active_count < limit:
+        what_happens = f"At {limit} active strikes, {rule}"
+    else:
+        what_happens = (
+            f"With {limit} or more active strikes, {rule} We'll email you when it's time."
+        )
+    return EmailText(
+        subject=f"You got a strike{details.for_event}",
+        paragraphs=[
+            *_why(details),
+            f"You now have {_active_strikes(details.active_count)}. "
+            f"This one expires on {_day(details.strike.expires_at)}.",
+            what_happens,
+        ],
+        links=[],
+    )
+
+
+def _why(details: StrikeDetails) -> list[str]:
+    strike, child = details.strike, details.child
+    if strike.reason == StrikeReasonEnum.NO_SHOW:
+        if child is None:
+            return [f"You had a spot at {details.event_and_day} but weren't checked in."]
+        name = child.first_name or "Your child"
+        return [f"{name} had a spot at {details.event_and_day} but wasn't checked in."]
+    if strike.reason == StrikeReasonEnum.LATE_CANCELLATION:
+        # Staff can cancel for them, so don't say "you cancelled"
+        return [
+            f"This strike is because {details.whose} spot at {details.event_and_day} "
+            "was cancelled too close to the start."
+        ]
+    event = f" for {details.event_and_day}" if details.event else ""
+    return [f"Our staff gave you a strike{event}.", f"Note from staff: {strike.note}"]
+
+
+def strike_removed(details: StrikeDetails) -> EmailText:
+    if details.child is not None:
+        which = f"for {details.whose} spot at {details.event_and_day}"
+    elif details.event is not None:
+        which = f"for {details.event_and_day}"
+    else:
+        assert details.strike.created_at is not None
+        which = f"from {_day(details.strike.created_at)}"
+    return EmailText(
+        subject=f"Your strike{details.for_event} was removed",
+        paragraphs=[
+            f"Your strike {which} was removed, so it no longer counts.",
+            f"You have {_active_strikes(details.active_count)} left.",
+        ],
+        links=[],
+    )
+
+
+def _active_strikes(count: int) -> str:
+    return f"{count or 'no'} active strike{'' if count == 1 else 's'}"
+
+
+def _one_line(name: str) -> str:
+    """So an event's name can go in a subject"""
+    return " ".join(name.split())
 
 
 def _when(start: datetime, end: datetime) -> str:
