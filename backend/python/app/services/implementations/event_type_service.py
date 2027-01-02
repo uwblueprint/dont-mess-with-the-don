@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from app.models.event_type import EventType, EventTypeCreate, EventTypeUpdate
 from app.services.interfaces.event_type_service import IEventTypeService
+from app.utilities.references import check_ids_exist
 from app.utilities.registration_window import check_default_window
 from app.utilities.unused_files import note_unused_files
 
@@ -40,7 +41,9 @@ class EventTypeService(IEventTypeService):
     ) -> EventType:
         """Create new event type"""
         try:
-            event_type = EventType(**event_type_data.model_dump())
+            data = event_type_data.model_dump()
+            await check_ids_exist(session, data)
+            event_type = EventType(**data)
             session.add(event_type)
             await session.commit()
             await session.refresh(event_type)
@@ -70,6 +73,7 @@ class EventTypeService(IEventTypeService):
                 return None
 
             update_data = event_type_data.model_dump(exclude_unset=True, exclude_none=True)
+            await check_ids_exist(session, update_data)
             if "notification_body" in event_type_data.model_fields_set:
                 body = event_type_data.notification_body
                 update_data["notification_body"] = (body.strip() or None) if body else None

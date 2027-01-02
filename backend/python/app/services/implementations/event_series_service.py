@@ -6,6 +6,7 @@ from sqlmodel import select
 
 from app.models.event_series import EventSeries, EventSeriesCreate, EventSeriesUpdate
 from app.services.interfaces.event_series_service import IEventSeriesService
+from app.utilities.references import check_ids_exist
 from app.utilities.registration_window import check_default_window
 from app.utilities.unused_files import note_unused_files
 
@@ -41,7 +42,9 @@ class EventSeriesService(IEventSeriesService):
     ) -> EventSeries:
         """Create new event series"""
         try:
-            event_series = EventSeries(**event_series_data.model_dump())
+            data = event_series_data.model_dump()
+            await check_ids_exist(session, data)
+            event_series = EventSeries(**data)
             session.add(event_series)
             await session.commit()
             await session.refresh(event_series)
@@ -67,6 +70,7 @@ class EventSeriesService(IEventSeriesService):
                 return None
 
             update_data = event_series_data.model_dump(exclude_unset=True)
+            await check_ids_exist(session, update_data)
             previous_image = event_series.headline_image_key
             for field, value in update_data.items():
                 setattr(event_series, field, value)

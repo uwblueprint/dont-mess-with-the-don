@@ -8,7 +8,7 @@ from sqlalchemy import ARRAY, Enum, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Column, Field, SQLModel
 
-from app.utilities.registration_window import check_event_window
+from app.utilities.registration_window import check_event_times, check_event_window
 
 from .base import BaseModel
 from .enum import (
@@ -124,7 +124,8 @@ class EventCreate(EventBase):
         return validate_form_json(value)
 
     @model_validator(mode="after")
-    def _check_registration_window(self) -> Self:
+    def _check_times(self) -> Self:
+        check_event_times(self.start_datetime, self.end_datetime)
         check_event_window(
             self.registration_type,
             self.registration_opens_at,
@@ -140,6 +141,7 @@ class EventRead(EventBase):
     # Only for admins, to send back when saving. The photo keys are in the same order as the URLs
     headline_image_key: str | None  # type: ignore[assignment]
     post_event_photo_keys: list[str] | None  # type: ignore[assignment]
+    notification_body: str | None
     headline_image_url: str
     post_event_photo_urls: list[str] = Field(default_factory=list)
     lottery_drawn_at: datetime | None
@@ -189,7 +191,14 @@ class EventUpdate(SQLModel):
         return validate_form_json(value)
 
     @field_validator(
+        "name",
+        "description",
+        "location",
+        "max_attendees",
         "event_status",
+        "start_datetime",
+        "end_datetime",
+        "notes",
         "registration_type",
         "max_waitlist",
         "sign_up_mode",

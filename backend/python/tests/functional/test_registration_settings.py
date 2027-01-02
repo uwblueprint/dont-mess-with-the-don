@@ -2,6 +2,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import text
 
 from app.models.enum import RegistrationStatusEnum
 from app.models.registration import Registration
@@ -166,6 +167,102 @@ async def test_null_for_a_required_setting_is_422(client, url, payload, field):
     response = await client.patch(item_url(url, item), json={field: None})
 
     assert response.status_code == 422
+
+
+SHARED_REQUIRED_FIELDS = ["name", "description", "location", "max_attendees", "notes"]
+
+
+@pytest.mark.parametrize(
+    ("url", "payload", "field"),
+    [
+        *[("/events", EVENT, f) for f in SHARED_REQUIRED_FIELDS],
+        *[("/events", EVENT, f) for f in ("start_datetime", "end_datetime")],
+        *[("/event-series/", EVENT_SERIES, f) for f in SHARED_REQUIRED_FIELDS],
+        *[
+            ("/event-series/", EVENT_SERIES, f)
+            for f in ("recurrence", "is_active", "headline_image_key", "start_time", "end_time")
+        ],
+    ],
+)
+async def test_clearing_a_required_field_is_422(client, url, payload, field):
+    item = await create(client, url, payload)
+
+    response = await client.patch(item_url(url, item), json={field: None})
+
+    assert response.status_code == 422
+    assert (await client.get(item_url(url, item))).json()[field] == item[field]
+
+
+@pytest.mark.parametrize("hours", [0, -24])
+async def test_an_event_has_to_end_after_it_starts(client, hours):
+    bad_end = {"end_datetime": (START + timedelta(hours=hours)).isoformat()}
+
+    response = await client.post("/events", json={**EVENT, **bad_end})
+
+    assert response.status_code == 422
+    assert "must end after it starts" in response.text
+    event = await create(client, "/events", EVENT)
+    response = await client.patch(item_url("/events", event), json=bad_end)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "An event must end after it starts"
+
+
+async def test_postponing_an_event_needs_a_new_end_too(client):
+    event = await create(client, "/events", EVENT)
+    url = item_url("/events", event)
+    new_start = {"start_datetime": (START + timedelta(days=7)).isoformat()}
+
+    assert (await client.patch(url, json=new_start)).status_code == 422
+    assert (await client.get(url)).json()["start_datetime"] == EVENT["start_datetime"]
+
+    new_end = {"end_datetime": (START + timedelta(days=7, hours=2)).isoformat()}
+    assert (await client.patch(url, json={**new_start, **new_end})).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("url", "payload", "field", "name"),
+    [
+        ("/events", EVENT, "event_type_id", "event type"),
+        ("/events", EVENT, "event_series_id", "event series"),
+        ("/events", EVENT, "waiver_template_id", "waiver"),
+        ("/event-series/", EVENT_SERIES, "event_type_id", "event type"),
+        ("/event-series/", EVENT_SERIES, "waiver_template_id", "waiver"),
+        ("/event-types/", EVENT_TYPE, "waiver_template_id", "waiver"),
+    ],
+)
+async def test_an_id_that_does_not_exist_is_422(client, url, payload, field, name):
+    unknown = {field: str(uuid4())}
+
+    created = await client.post(url, json={**payload, **unknown})
+    item = await create(client, url, payload)
+    updated = await client.patch(item_url(url, item), json=unknown)
+
+    for response in (created, updated):
+        assert response.status_code == 422
+        assert response.json()["detail"] == f"This {name} doesn't exist: {unknown[field]}"
+
+
+@pytest.mark.parametrize(
+    ("url", "payload", "field"),
+    [
+        ("/event-types/", EVENT_TYPE, "event_type_id"),
+        ("/event-series/", EVENT_SERIES, "event_series_id"),
+    ],
+)
+async def test_deleting_a_type_or_series_with_events_is_409(
+    client, client_session, url, payload, field
+):
+    await client_session.execute(text("PRAGMA foreign_keys = ON"))
+    item = await create(client, url, payload)
+    event = await create(client, "/events", {**EVENT, field: item["id"]})
+
+    response = await client.delete(item_url(url, item))
+
+    assert response.status_code == 409
+    assert "has events" in response.json()["detail"]
+    assert (await client.get(item_url(url, item))).status_code == 200
+    assert (await client.patch(item_url("/events", event), json={field: None})).status_code == 200
+    assert (await client.delete(item_url(url, item))).status_code == 204
 
 
 @pytest.mark.parametrize("bad", [{"max_waitlist": -1}, {"max_children": 0}])

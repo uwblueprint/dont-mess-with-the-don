@@ -11,6 +11,7 @@ def event_type_read(
         {
             **event_type.model_dump(),
             "headline_image_key": event_type.headline_image_key if include_keys else None,
+            "notification_body": event_type.notification_body if include_keys else None,
             "headline_image_url": storage.url_for(
                 event_type.headline_image_key, BucketVisibility.PUBLIC
             ),

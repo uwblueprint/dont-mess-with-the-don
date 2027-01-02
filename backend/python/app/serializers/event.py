@@ -29,6 +29,8 @@ def event_read(
         {
             **event.model_dump(),
             "headline_image_key": event.headline_image_key if include_keys else None,
+            # Other people get it by email once they have a spot
+            "notification_body": event.notification_body if include_keys else None,
             # The column is nullable; treat NULL as no photos
             "post_event_photo_keys": (event.post_event_photo_keys or []) if include_keys else None,
             "headline_image_url": storage.url_for(

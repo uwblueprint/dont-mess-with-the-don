@@ -365,6 +365,40 @@ async def test_anonymous_event_response_omits_post_event_photos(app, client, eve
         assert event["post_event_photo_urls"] == []
 
 
+async def test_only_admins_see_the_message_for_people_with_a_spot(app, client, event_service):
+    event_service.events[0].notification_body = "The gate code is 1234"
+    urls = (BASE, f"{BASE}/{event_service.events[0].id}")
+    for url in urls:
+        assert "gate code" in (await client.get(url)).text
+
+    app.dependency_overrides[get_optional_user] = lambda: None
+
+    for url in urls:
+        response = await client.get(url)
+        assert response.status_code == 200
+        assert "gate code" not in response.text
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+async def test_a_database_error_is_logged_not_shown(
+    client, event_service, monkeypatch, caplog, method
+):
+    async def fail(*args, **kwargs):
+        raise RuntimeError("SELECT events.id FROM events")
+
+    monkeypatch.setattr(event_service, "get_events", fail)
+    monkeypatch.setattr(event_service, "create_event", fail)
+
+    response = await client.request(
+        method, BASE, json=event_request_payload() if method == "post" else None
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "An unexpected error occurred"
+    assert f"{method.upper()} /events failed" in caplog.text
+    assert "SELECT events.id FROM events" in caplog.text
+
+
 async def test_create_event_rejects_url_as_image_key(client, event_service):
     response = await client.post(
         BASE, json=event_request_payload(headline_image_key="https://example.com/a.jpg")

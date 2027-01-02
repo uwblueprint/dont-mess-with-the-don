@@ -42,7 +42,8 @@ from app.services.implementations.waiver_service import WaiverService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities.photo_access import get_event_ids_with_visible_photos
 from app.utilities.publishing import PublishAtError, can_see_event
-from app.utilities.registration_window import RegistrationWindowError
+from app.utilities.references import UnknownIdError
+from app.utilities.registration_window import EventTimesError, RegistrationWindowError
 from app.utilities.spots import get_spot_counts
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -96,7 +97,8 @@ async def get_events(
         ]
     except Exception as e:
         raise HTTPException(
-            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
+            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred",
         ) from e
 
 
@@ -116,13 +118,14 @@ async def create_event(
     try:
         created_event = await event_service.create_event(session, event)
         return event_read(created_event, storage, include_photos=True, include_keys=True)
-    except PublishAtError as e:
+    except (PublishAtError, UnknownIdError) as e:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         ) from e
     except Exception as e:
         raise HTTPException(
-            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
+            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred",
         ) from e
 
 
@@ -170,7 +173,8 @@ async def get_event_feedback(
         feedback = await form_submission_service.get_event_feedback(session, event_id)
     except Exception as e:
         raise HTTPException(
-            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e)
+            status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred",
         ) from e
     if feedback is None:
         raise HTTPException(
@@ -244,7 +248,7 @@ async def update_event(
     """Update an existing event"""
     try:
         updated_event = await event_service.update_event(session, event_id, event)
-    except (RegistrationWindowError, PublishAtError) as e:
+    except (EventTimesError, RegistrationWindowError, PublishAtError, UnknownIdError) as e:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         ) from e
