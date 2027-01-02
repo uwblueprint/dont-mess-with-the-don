@@ -3,9 +3,11 @@ from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
 
 import pytest
+from sqlmodel import col, select
 
 from app.dependencies.auth import get_current_user
-from app.models.enum import RegistrationStatusEnum, UserRole
+from app.models.confirmation_requests import ConfirmationRequest
+from app.models.enum import ConfirmationRequestStatusEnum, RegistrationStatusEnum, UserRole
 from app.models.registration import Registration
 from app.models.user import User
 from app.services.implementations.check_in_service import CheckInService, toronto_now
@@ -451,6 +453,96 @@ async def test_colliding_scan_does_not_stop_the_rest_of_the_family(
         (parent["id"], "already_checked_in"),
         (child["id"], "checked_in"),
     ]
+
+
+# --- Checking in counts as confirming ---
+
+
+async def ask_to_confirm(
+    client_session,
+    family: list[dict],
+    event_id: str,
+    status: str = "accepted",
+    signed_up_ago: timedelta = timedelta(0),
+) -> None:
+    """One sign-up whose people were asked to confirm and didn't answer."""
+    group_id = uuid4()
+    registrations = [
+        Registration(
+            user_id=person["id"],
+            event_instance_id=UUID(event_id),
+            group_id=group_id,
+            status=RegistrationStatusEnum(status),
+            registered_at=toronto_now() - signed_up_ago,
+        )
+        for person in family
+    ]
+    client_session.add_all(registrations)
+    await client_session.flush()
+    client_session.add_all(
+        ConfirmationRequest(
+            registration_id=registration.id, email_status=ConfirmationRequestStatusEnum.SENT
+        )
+        for registration in registrations
+        if registration.id is not None
+    )
+    await client_session.commit()
+
+
+@pytest.fixture
+async def asked_family(client, client_session, open_event) -> list[dict]:
+    """A parent and two children who still have to confirm."""
+    parent = await create_user(client, email="asked@example.com")
+    family = [parent] + [
+        await create_user(client, profile_type="child", guardian_id=parent["id"]) for _ in range(2)
+    ]
+    await ask_to_confirm(client_session, family, open_event[0])
+    return family
+
+
+async def confirmations(client_session) -> list[tuple[str, bool]]:
+    """Each request's email_status, and whether it has a confirmation time"""
+    result = await client_session.execute(
+        select(ConfirmationRequest.email_status, ConfirmationRequest.confirmation_time)
+        .join(Registration, col(Registration.id) == col(ConfirmationRequest.registration_id))
+        .order_by(col(Registration.id))
+    )
+    return [(status.value, time is not None) for status, time in result]
+
+
+async def test_checking_in_confirms_the_group(
+    app, client, client_session, open_event, asked_family
+):
+    event_id, token = open_event
+    parent, child, _ = asked_family
+    other_event_id, _ = await create_event(client, toronto_now() + timedelta(minutes=10))
+    await ask_to_confirm(client_session, asked_family, other_event_id)
+    await ask_to_confirm(client_session, asked_family, event_id, "cancelled", timedelta(days=1))
+    act_as(app, parent)
+
+    response = await check_in(client, event_id, token, [child["id"]])
+
+    assert results(response) == [(child["id"], "checked_in")]
+    only_this_sign_up = [("confirmed", True)] * 3 + [("sent", False)] * 6
+    assert await confirmations(client_session) == only_this_sign_up
+
+
+async def test_checking_in_after_the_spot_was_released(
+    app, client, client_session, open_event, asked_family
+):
+    event_id, token = open_event
+    parent, *_ = asked_family
+    for registration in (await client_session.execute(select(Registration))).scalars():
+        registration.status = RegistrationStatusEnum.CANCELLED
+    for request in (await client_session.execute(select(ConfirmationRequest))).scalars():
+        request.email_status = ConfirmationRequestStatusEnum.RELEASED
+    await client_session.commit()
+    act_as(app, parent)
+
+    response = await check_in(client, event_id, token)
+
+    assert results(response) == [(parent["id"], "cancelled")]
+    assert await confirmations(client_session) == [("released", False)] * 3
 
 
 # --- Drop-in events ---

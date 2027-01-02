@@ -66,6 +66,16 @@ class ConfirmationRequestStatusEnum(str, Enum):
     FAILED = "failed"
     SENT = "sent"
     CONFIRMED = "confirmed"
+    DECLINED = "declined"
+    RELEASED = "released"
+
+
+class ConfirmationStateEnum(str, Enum):
+    NEEDS_CONFIRMATION = "needs_confirmation"
+    CONFIRMED = "confirmed"
+    DECLINED = "declined"
+    EXPIRED = "expired"
+    CLOSED = "closed"
 
 
 class EventRegistrationTypeEnum(str, Enum):

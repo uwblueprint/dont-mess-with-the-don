@@ -10,12 +10,14 @@ from sqlmodel import col, select
 
 from app.config import settings
 from app.models.attendance import Attendance
+from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import EventRegistrationTypeEnum, RegistrationStatusEnum, StrikeReasonEnum
 from app.models.event import Event
 from app.models.registration import Registration
 from app.models.strike import Strike, StrikeCreate
 from app.models.user import User
 from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.confirmation_request_service import unanswered
 
 # People with this many active strikes must confirm before each event (the 72-hour rule)
 STRIKES_REQUIRING_CONFIRMATION = 2
@@ -144,6 +146,7 @@ class StrikeService:
     ) -> int:
         """Give a no-show strike for each accepted registration nobody checked in for.
 
+        People who were asked to confirm their spot and never did don't get one.
         Counts events that ended at least the grace period ago, and only those ending at
         or after strike_no_show_start (attendance wasn't recorded before check-in existed).
         Returns how many strikes were given.
@@ -159,6 +162,9 @@ class StrikeService:
             col(Attendance.user_id) == col(Registration.user_id),
             col(Attendance.event_instance_id) == col(Registration.event_instance_id),
             col(Attendance.attended_at).is_not(None),
+        )
+        never_confirmed = exists().where(
+            col(ConfirmationRequest.registration_id) == col(Registration.id), unanswered()
         )
         has_strike = exists().where(col(Strike.registration_id) == col(Registration.id))
         # Plain column values, not ORM rows: a rollback after a collision expires every
@@ -178,6 +184,7 @@ class StrikeService:
                 col(Event.end_datetime) <= ended_by,
                 col(Event.end_datetime) >= cutoff,
                 ~checked_in,
+                ~never_confirmed,
                 ~has_strike,
             )
         )
