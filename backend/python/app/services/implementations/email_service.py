@@ -77,19 +77,21 @@ class ResendEmailService(IEmailService):
             return str(response.json()["id"])
 
         # Recipients aren't logged: they're personal data
-        reason = _error_message(response)
+        reason = _error_field(response, "message") or response.text
         self.logger.error(f"Resend rejected email {subject!r}: {response.status_code} {reason}")
         raise EmailSendError(
-            f"Resend returned {response.status_code}: {reason}", status_code=response.status_code
+            f"Resend returned {response.status_code}: {reason}",
+            status_code=response.status_code,
+            name=_error_field(response, "name"),
         )
 
 
-def _error_message(response: httpx.Response) -> str:
-    """Resend errors are JSON with a message; fall back to the raw body."""
+def _error_field(response: httpx.Response, field: str) -> str | None:
+    """Resend errors are JSON with a name and a message. None if this one doesn't have it."""
     try:
         body = response.json()
     except ValueError:
-        return response.text
-    if isinstance(body, dict) and body.get("message"):
-        return str(body["message"])
-    return response.text
+        return None
+    if isinstance(body, dict) and body.get(field):
+        return str(body[field])
+    return None

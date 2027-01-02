@@ -12,6 +12,7 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
     2. Define your job function
     3. Import and register it here
     """
+    from .email_jobs import send_due_emails
     from .event_generation_jobs import generate_recurring_events
     from .publishing_jobs import publish_scheduled_events
     from .strike_jobs import issue_no_show_strikes
@@ -30,5 +31,10 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
     scheduler_service.add_cron_job(
         publish_scheduled_events,
         job_id="publish_scheduled_events",
+        minute="*/5",
+    )
+    scheduler_service.add_cron_job(
+        send_due_emails,
+        job_id="send_due_emails",
         minute="*/5",
     )
