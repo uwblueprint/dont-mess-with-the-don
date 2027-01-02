@@ -300,7 +300,7 @@ People get strikes for missing events. They're stored in the `strikes` table and
 | Variable | Default | Meaning |
 |---|---|---|
 | `STRIKE_NO_SHOW_GRACE_MINUTES` | `60` | How long after an event ends, with no check-in, before a no-show strike is given |
-| `STRIKE_LATE_CANCELLATION_HOURS` | `48` | Cancelling less than this many hours before the start gives a strike |
+| `STRIKE_LATE_CANCELLATION_HOURS` | `48` | Cancelling less than this many hours before the start gives a strike, for events without an event type. Events with one use its `cancellation_cutoff_hours` |
 | `STRIKE_EXPIRY_MONTHS` | `6` | Strikes expire this many months after they're given |
 | `STRIKE_NO_SHOW_START` | unset | Only events ending at or after this time (e.g. `2026-12-01T00:00:00`) give no-show strikes. Unset means no-show strikes are off. Set it to when check-in goes live, since attendance wasn't recorded before that. |
 
@@ -310,7 +310,7 @@ Logins are handled by Firebase Auth (the dev project is `dmwtd-dev`). The fronte
 
 - Right after signing up with Firebase, the frontend calls `POST /auth/register` once to create the profile. People under 16 are rejected (a guardian registers them), and an email or phone number already on a profile gets a 409. `GET /users/me` returns the profile, including `role` (`attendee` or `admin`).
 - 401 means the token is missing or invalid. 403 means the account has no profile yet, or isn't allowed to do that.
-- Browsing events, event types and event series is public. Anyone logged in can register themselves or their children for an event and submit forms for them (feedback only for events that person attended, once per event). Everything else is admin-only.
+- Browsing events, event types and event series is public. Anyone logged in can register themselves or their children for an event, cancel those registrations, and submit forms for them (feedback only for events that person attended, once per event). Everything else is admin-only.
 - Nobody can make themselves an admin through the API. To make your local account one:
   `docker exec -it don-db psql -U postgres -d dmwtd -c "UPDATE users SET role='admin' WHERE email='you@example.com';"`
 - To call protected routes from Swagger (`/docs`):

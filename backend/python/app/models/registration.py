@@ -73,8 +73,6 @@ class RegistrationRead(RegistrationBase):
 class RegistrationUpdate(SQLModel):
     """Registration update request - all fields optional"""
 
-    user_id: int | None = Field(default=None)
-    event_instance_id: UUID | None = Field(default=None)
     status: RegistrationStatusEnum | None = None
     cancelled_at: datetime | None = Field(default=None)
     is_late_cancellation: bool | None = Field(default=None)

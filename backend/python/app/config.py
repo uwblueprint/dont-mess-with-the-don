@@ -52,7 +52,8 @@ class Settings(BaseSettings):
     # Strikes
     # A no-show strike is given this long after an event ends with no check-in
     strike_no_show_grace_minutes: int = Field(default=60)
-    # Cancelling less than this many hours before an event's start gives a strike
+    # Cancelling less than this many hours before an event's start gives a strike. Events with
+    # an event type use its cancellation_cutoff_hours instead.
     strike_late_cancellation_hours: int = Field(default=48)
     # Strikes expire this many months after they're given
     strike_expiry_months: int = Field(default=6)

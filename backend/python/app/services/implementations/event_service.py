@@ -8,6 +8,8 @@ from sqlmodel import col, select
 
 from app.models.event import Event, EventCreate, EventUpdate
 from app.models.event_type import EventType
+from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.waitlist_service import WaitlistService
 from app.utilities.registration_window import check_event_window
 from app.utilities.spots import get_spot_counts, lock_event
 
@@ -21,6 +23,7 @@ class EventService:
 
     def __init__(self, logger: logging.Logger):
         self.logger = logger
+        self.waitlist_service = WaitlistService(logger)
 
     async def get_events(
         self,
@@ -137,6 +140,7 @@ class EventService:
                 event.registration_closes_at,
                 event.start_datetime,
             )
+            await self.waitlist_service.fill_spots(session, event, toronto_now())
 
             await session.commit()
             await session.refresh(event)

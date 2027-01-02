@@ -13,27 +13,21 @@ from app.models.confirmation_requests import (
     ConfirmationRequestUpdate,
 )
 from app.models.enum import ConfirmationRequestStatusEnum
-from app.models.event import Event
 from app.models.registration import Registration
-from app.services.implementations.strike_service import StrikeService
 from app.services.interfaces.confirmation_request_service import IConfirmationRequestService
 
-CONFIRMATION_DEADLINE_HOURS_BEFORE_EVENT = 72
-MIN_CONFIRMATION_WINDOW_HOURS = 24
+TIME_TO_REPLY = timedelta(hours=48)
+REPLY_BEFORE_EVENT = timedelta(hours=24)
 
 
-def calculate_confirmation_deadline(event_start: datetime, signed_up_at: datetime) -> datetime:
-    """Deadline for a confirmation request.
+def calculate_confirmation_deadline(event_start: datetime, sent_at: datetime) -> datetime:
+    """When people have to reply by.
 
-    Normally 72h before the event. Late signups get at least 24h after signing up
-    instead, so the deadline is never already passed, but it is never later than
-    the event start.
+    They get 48h, but not past 24h before the event. In the last 48h before the event they
+    get half the time that's left instead.
     """
-    deadline = max(
-        event_start - timedelta(hours=CONFIRMATION_DEADLINE_HOURS_BEFORE_EVENT),
-        signed_up_at + timedelta(hours=MIN_CONFIRMATION_WINDOW_HOURS),
-    )
-    return min(deadline, event_start)
+    time_left = event_start - sent_at
+    return sent_at + min(TIME_TO_REPLY, max(time_left - REPLY_BEFORE_EVENT, time_left / 2))
 
 
 class RegistrationNotFoundError(ValueError):
@@ -49,7 +43,6 @@ class ConfirmationRequestService(IConfirmationRequestService):
 
     def __init__(self, logger: logging.Logger):
         self.logger = logger
-        self.strike_service = StrikeService(logger)
 
     async def get_confirmation_requests(
         self, session: AsyncSession, event_id: UUID | None = None
@@ -88,29 +81,37 @@ class ConfirmationRequestService(IConfirmationRequestService):
             self.logger.error(f"Failed to get confirmation request {request_id}: {error!s}")
             raise error
 
-    async def add_for_registration_if_required(
-        self, session: AsyncSession, registration: Registration
+    async def add_for_group(
+        self,
+        session: AsyncSession,
+        registrations: list[Registration],
+        *,
+        confirmed_at: datetime | None,
     ) -> None:
-        """Stage a pending request for an eligible signup in its registration transaction."""
-        if not await self.strike_service.requires_confirmation(session, registration.user_id):
-            return
+        """Stage a request for everyone in a group who doesn't have one; the caller commits.
 
-        event = await session.get(Event, registration.event_instance_id)
-        if event is None:
-            raise ValueError(f"Event {registration.event_instance_id} does not exist")
-        if registration.id is None:
-            raise ValueError("Registration must be flushed before creating a confirmation request")
-
-        session.add(
-            ConfirmationRequest(
-                registration_id=registration.id,
-                email_status=ConfirmationRequestStatusEnum.PENDING,
-                deadline=calculate_confirmation_deadline(
-                    event_start=event.start_datetime,
-                    signed_up_at=registration.created_at
-                    or datetime.now(ZoneInfo("America/Toronto")).replace(tzinfo=None),
-                ),
+        With `confirmed_at` they count as having confirmed then, so nobody is asked.
+        """
+        registration_ids = [r.id for r in registrations if r.id is not None]
+        result = await session.execute(
+            select(ConfirmationRequest.registration_id).where(
+                col(ConfirmationRequest.registration_id).in_(registration_ids)
             )
+        )
+        already_added = set(result.scalars())
+        status = (
+            ConfirmationRequestStatusEnum.CONFIRMED
+            if confirmed_at
+            else ConfirmationRequestStatusEnum.PENDING
+        )
+        session.add_all(
+            ConfirmationRequest(
+                registration_id=registration_id,
+                email_status=status,
+                confirmation_time=confirmed_at,
+            )
+            for registration_id in registration_ids
+            if registration_id not in already_added
         )
 
     async def create_confirmation_request(

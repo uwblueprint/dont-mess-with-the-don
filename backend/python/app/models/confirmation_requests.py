@@ -22,7 +22,8 @@ class ConfirmationRequestBase(SQLModel):
         )
     )
     confirmation_time: datetime | None = Field(default=None)
-    deadline: datetime
+    # Empty until the email is first sent
+    deadline: datetime | None = Field(default=None)
 
 
 class ConfirmationRequest(ConfirmationRequestBase, BaseModel, table=True):
