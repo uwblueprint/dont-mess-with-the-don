@@ -31,6 +31,7 @@ from app.serializers.event import event_read
 from app.serializers.waiver_template import waiver_template_read
 from app.services.implementations.event_service import (
     EventService,
+    LotteryDrawRefusedError,
     RegistrationTypeLockedError,
     UnpublishRefusedError,
 )
@@ -247,6 +248,29 @@ async def update_event(
         )
     spots = await get_spot_counts(session, [updated_event.id])
     return event_read(updated_event, storage, include_photos=True, spots=spots[updated_event.id])
+
+
+@router.post(
+    "/{event_id}/lottery/draw", response_model=EventRead, dependencies=[Depends(require_admin)]
+)
+async def draw_lottery(
+    event_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    event_service: EventService = Depends(get_event_service),
+    storage: IStorageService = Depends(get_storage_service),
+) -> EventRead:
+    """Draw a lottery once its entries have closed. It can't be undone"""
+    try:
+        event = await event_service.draw_lottery(session, event_id)
+    except LotteryDrawRefusedError as e:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(e)) from e
+    if not event:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail=f"Event with id {event_id} not found",
+        )
+    spots = await get_spot_counts(session, [event.id])
+    return event_read(event, storage, include_photos=True, spots=spots[event.id])
 
 
 @router.delete(
