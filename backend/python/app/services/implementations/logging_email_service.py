@@ -38,5 +38,7 @@ class LoggingEmailService(IEmailService):
                 "idempotency_key": idempotency_key,
             }
         )
-        self.logger.info(f"Email not sent (Resend isn't configured): to={recipients} {subject!r}")
+        self.logger.info(
+            f"Email not sent (Resend isn't configured): to={recipients} {subject!r}\n{text or html}"
+        )
         return email_id
