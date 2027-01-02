@@ -2,11 +2,15 @@ from abc import ABC, abstractmethod
 
 
 class EmailSendError(Exception):
-    """An email wasn't sent. status_code is the provider's HTTP status, if it answered."""
+    """An email wasn't sent. status_code is the provider's HTTP status, if it answered.
 
-    def __init__(self, message: str, status_code: int | None = None):
+    name is the provider's code for the error, e.g. `invalid_idempotent_request`.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None, name: str | None = None):
         super().__init__(message)
         self.status_code = status_code
+        self.name = name
 
 
 class IEmailService(ABC):

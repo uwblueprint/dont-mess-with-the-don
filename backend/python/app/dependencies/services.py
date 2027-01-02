@@ -14,6 +14,7 @@ from app.services.implementations.form_submission_service import FormSubmissionS
 from app.services.implementations.form_template_service import FormTemplateService
 from app.services.implementations.logging_email_service import LoggingEmailService
 from app.services.implementations.my_events_service import MyEventsService
+from app.services.implementations.notification_service import NotificationService
 from app.services.implementations.registration_service import RegistrationService
 from app.services.implementations.roster_service import RosterService
 from app.services.implementations.scheduler_service import SchedulerService
@@ -188,6 +189,12 @@ def build_email_service(logger: logging.Logger, app_settings: Settings) -> IEmai
 def get_email_service() -> IEmailService:
     """Get email service instance (API key and sender come from settings)"""
     return build_email_service(get_logger(), settings)
+
+
+@lru_cache
+def get_notification_service() -> NotificationService:
+    """Get notification service instance"""
+    return NotificationService(get_logger(), get_email_service(), get_storage_service())
 
 
 @lru_cache

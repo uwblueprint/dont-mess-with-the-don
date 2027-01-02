@@ -284,7 +284,7 @@ The backend builds some links that point at the frontend (for example event chec
 
 ## Email (Resend)
 
-Emails are sent through [Resend](https://resend.com) by `ResendEmailService` (`backend/python/app/services/implementations/email_service.py`). Get it with `get_email_service()` and call `await send_email(to, subject, html, text=..., idempotency_key=...)`. It returns Resend's email id, or raises `EmailSendError` (with `status_code`, e.g. `429` when rate limited). Pass an `idempotency_key` from scheduled jobs (e.g. `reminder/<registration id>`) so a retried run can't send the same email twice.
+Emails are sent through [Resend](https://resend.com) by `ResendEmailService` (`backend/python/app/services/implementations/email_service.py`). Get it with `get_email_service()` and call `await send_email(to, subject, html, text=..., idempotency_key=...)`. It returns Resend's email id, or raises `EmailSendError` (with `status_code`, e.g. `429` when rate limited, and Resend's `name` for the error). Pass an `idempotency_key` from scheduled jobs (e.g. `reminder/<group id>`) so a retried run can't send the same email twice.
 
 | Variable | Required | Notes |
 |---|---|---|
@@ -292,6 +292,16 @@ Emails are sent through [Resend](https://resend.com) by `ResendEmailService` (`b
 | `EMAIL_FROM` | with the key | Sender, e.g. `Don't Mess With The Don <noreply@yourdomain>`. The domain must be verified in Resend (DNS records). Before that, `onboarding@resend.dev` only delivers to the Resend account owner's own address; `delivered@resend.dev` is a safe test recipient. |
 
 Resend allows 10 requests per second by default.
+
+Nothing is emailed from a request. A job runs every 5 minutes (`send_due_emails`, using `notification_service.py`) and emails the account holder, which is the guardian for children:
+
+- after a sign-up: they're in, on the waitlist, or entered in the lottery
+- when they get a spot, or a lottery is drawn without them getting one
+- 48 hours before the event, as a reminder (skipped if they got their spot later than that)
+
+A family gets one email. People who still have to confirm their spot get none of these until they answer. `registrations.emailed_status` and `reminder_sent_at` remember what was sent. An email that fails is tried again in the next run, until the event starts. At Resend's limit (100 emails a day on the free plan) the run stops, and the rest go out in a later one.
+
+The wording is in `backend/python/app/utilities/email_texts.py`.
 
 ## Strikes
 

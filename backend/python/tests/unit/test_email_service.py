@@ -77,6 +77,24 @@ async def test_send_email_raises_with_resends_status_and_message(status_code):
     assert excinfo.value.status_code == status_code
 
 
+@pytest.mark.parametrize(
+    ("answer", "message", "name"),
+    [
+        ({"json": {"name": "invalid_request", "message": "nope"}}, "nope", "invalid_request"),
+        ({"text": "Bad gateway"}, "Bad gateway", None),
+    ],
+    ids=["json", "not json"],
+)
+async def test_error_has_resends_name(answer, message, name):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, **answer)
+
+    with pytest.raises(EmailSendError, match=message) as excinfo:
+        await resend_service(handler).send_email("sam@example.com", "Hi", "<p>Hi</p>")
+
+    assert (excinfo.value.status_code, excinfo.value.name) == (409, name)
+
+
 async def test_send_email_raises_when_resend_cant_be_reached():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")

@@ -6,7 +6,7 @@ from sqlalchemy import Enum, Index, text
 from sqlmodel import Column, Field, SQLModel
 
 from .base import BaseModel
-from .enum import RegistrationStatusEnum
+from .enum import RegistrationStatusEnum, ShownStatusEnum
 
 
 class RegistrationBase(SQLModel):
@@ -51,6 +51,19 @@ class Registration(RegistrationBase, BaseModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
+    # What the last email told them. Empty if they haven't been emailed
+    emailed_status: ShownStatusEnum | None = Field(
+        default=None,
+        sa_column=Column(
+            Enum(
+                ShownStatusEnum,
+                values_callable=lambda obj: [e.value for e in obj],
+                name="shownstatusenum",
+            ),
+            nullable=True,
+        ),
+    )
+    reminder_sent_at: datetime | None = Field(default=None)
 
 
 class RegistrationCreate(SQLModel):
