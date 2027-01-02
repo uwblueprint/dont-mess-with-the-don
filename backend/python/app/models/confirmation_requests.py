@@ -33,6 +33,9 @@ class ConfirmationRequest(ConfirmationRequestBase, BaseModel, table=True):
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
+    # When staff last asked for a reminder, and when one last went out
+    reminder_requested_at: datetime | None = Field(default=None)
+    reminder_sent_at: datetime | None = Field(default=None)
 
 
 class ConfirmationRequestCreate(ConfirmationRequestBase):

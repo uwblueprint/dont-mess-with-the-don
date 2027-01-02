@@ -24,3 +24,9 @@ class ConfirmationRead(SQLModel):
     # Everyone who still has a spot, or the whole group if nobody does
     first_names: list[str]
     event: ConfirmationEventRead
+
+
+class ConfirmationRemindersRead(SQLModel):
+    """How many people will be reminded"""
+
+    people: int

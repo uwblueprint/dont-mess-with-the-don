@@ -93,6 +93,11 @@ class NotificationService:
             if _to_confirm(members)
         ]
         to_send += [
+            (self._build_confirm_reminder, group_id)
+            for group_id, members in groups.items()
+            if _to_remind(members, started_at)
+        ]
+        to_send += [
             (self._build_released_email, group_id)
             for group_id in await self._get_groups(session, started_at, released=True)
         ]
@@ -252,6 +257,41 @@ class NotificationService:
             .execution_options(synchronize_session=False),
         )
 
+    async def _build_confirm_reminder(
+        self, session: AsyncSession, group_id: UUID, now: datetime
+    ) -> DueEmail | None:
+        """Staff's reminder to confirm, with the same deadline. None if they answered since"""
+        members = (await self._get_groups(session, now, group_id)).get(group_id, [])
+        to_remind = _to_remind(members, now)
+        if not to_remind:
+            return None
+        _, event, _, person = members[0]
+        address = await self._get_address(session, person)
+        if address is None:
+            return None
+        requests = [request for request, _ in to_remind]
+        deadline, requested_at = requests[0].deadline, requests[0].reminder_requested_at
+        assert deadline is not None and requested_at is not None
+        first_names = [user.first_name for _, user in to_remind if user.first_name]
+        # Locked in the order that answers are saved in, so they can't deadlock
+        reminded = (
+            select(ConfirmationRequest.id)
+            .where(col(ConfirmationRequest.id).in_([request.id for request in requests]))
+            .order_by(col(ConfirmationRequest.id))
+            .with_for_update()
+        )
+        return DueEmail(
+            to=address,
+            text=email_texts.confirm_reminder(
+                EventDetails(event, first_names, None), group_id, deadline
+            ),
+            key=f"confirm/{group_id}/reminder/{requested_at.isoformat()}",
+            mark_sent=update(ConfirmationRequest)
+            .where(col(ConfirmationRequest.id).in_(reminded))
+            .values(reminder_sent_at=now)
+            .execution_options(synchronize_session=False),
+        )
+
     async def _build_released_email(
         self, session: AsyncSession, group_id: UUID, now: datetime
     ) -> DueEmail | None:
@@ -390,17 +430,36 @@ def _mark(members: list[Member], marks: dict[str, Any]) -> Update:
     )
 
 
-def _to_confirm(members: list[Member]) -> list[tuple[ConfirmationRequest, User]]:
-    """Everyone in a group who has to confirm, or nobody if they have been emailed."""
-    waiting = [
+def _unanswered(members: list[Member]) -> list[tuple[ConfirmationRequest, User]]:
+    return [
         (request, user)
         for registration, event, request, user in members
         if request is not None
         and shown_status(registration, event, request) == ShownStatusEnum.NEEDS_CONFIRMATION
     ]
+
+
+def _to_confirm(members: list[Member]) -> list[tuple[ConfirmationRequest, User]]:
+    """Everyone in a group who has to confirm, or nobody if they have been emailed."""
+    waiting = _unanswered(members)
     if all(request.email_status == ConfirmationRequestStatusEnum.SENT for request, _ in waiting):
         return []
     return waiting
+
+
+def _to_remind(members: list[Member], now: datetime) -> list[tuple[ConfirmationRequest, User]]:
+    """Everyone in a group who still has to confirm and wasn't reminded since staff asked."""
+    return [
+        (request, user)
+        for request, user in _unanswered(members)
+        if request.reminder_requested_at is not None
+        and (
+            request.reminder_sent_at is None
+            or request.reminder_sent_at < request.reminder_requested_at
+        )
+        and request.deadline is not None
+        and request.deadline > now
+    ]
 
 
 def _due_email(
