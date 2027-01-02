@@ -73,6 +73,16 @@ class Settings(BaseSettings):
     def is_testing(self) -> bool:
         return self.app_env == "testing"
 
+    def check_production_settings(self) -> None:
+        """Raises ValueError if one that would otherwise fail without an error is missing."""
+        missing = [
+            name.upper()
+            for name in ("firebase_project_id", "frontend_url", "cors_origins")
+            if name not in self.model_fields_set or not getattr(self, name)
+        ]
+        if missing:
+            raise ValueError(f"Missing in production: {', '.join(missing)}")
+
     # Scheduler
     scheduler_timezone: str = Field(default="America/Toronto")
     event_generation_horizon_days: int = Field(default=90, ge=1)

@@ -41,7 +41,7 @@ from sqlmodel import Session, SQLModel, create_engine, text
 
 load_dotenv()
 
-from app.models import get_database_url, register_models  # noqa: E402
+from app.models import get_sync_database_url, register_models  # noqa: E402
 from app.models.attendance import Attendance  # noqa: E402
 from app.models.event import Event  # noqa: E402
 from app.models.event_type import EventType  # noqa: E402
@@ -144,7 +144,7 @@ def _has_data(session: Session) -> bool:
 def seed(reset: bool = False) -> None:
     # Every model must be registered so foreign keys to unseeded tables resolve
     register_models()
-    sync_url = get_database_url().replace("postgresql+asyncpg://", "postgresql://")
+    sync_url = get_sync_database_url()
     engine = create_engine(sync_url)
 
     with Session(engine) as session:

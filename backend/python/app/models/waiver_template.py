@@ -12,8 +12,8 @@ class WaiverTemplateBase(SQLModel):
     """Shared fields between table and API models for a blank waiver template (public-read).
 
     Templates are a library. Each event points at the template its attendees sign
-    (events.waiver_template_id), copied from the event type or series default when
-    the event is created; only the event's own value applies afterwards.
+    (events.waiver_template_id). A series copies its own to the events it makes. The
+    admin form copies an event type's. Only the event's own value applies afterwards.
     """
 
     document_key: ObjectKey = Field(min_length=1)

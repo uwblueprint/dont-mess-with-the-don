@@ -14,7 +14,7 @@ if project_root not in sys.path:
 from alembic import context  # noqa: E402
 from sqlmodel import SQLModel  # noqa: E402
 
-from app.models import register_models  # noqa: E402
+from app.models import get_sync_database_url, register_models  # noqa: E402
 
 # Register every model on SQLModel.metadata (the same list the app uses), so
 # autogenerate never thinks a table should be dropped
@@ -29,30 +29,12 @@ if config.config_file_name:
 logger = logging.getLogger("alembic.env")
 
 
-def get_database_url() -> str:
-    if os.getenv("APP_ENV") == "production":
-        return os.getenv("DATABASE_URL", "").replace("postgresql+asyncpg://", "postgresql://")
-    else:
-        return "postgresql://{username}:{password}@{host}:5432/{db}".format(
-            username=os.getenv("POSTGRES_USER"),
-            password=os.getenv("POSTGRES_PASSWORD"),
-            host=os.getenv("DB_HOST"),
-            db=(
-                os.getenv("POSTGRES_DB_TEST")
-                if os.getenv("APP_ENV") == "testing"
-                else os.getenv("POSTGRES_DB_DEV")
-            ),
-        )
-
-
-config.set_main_option("sqlalchemy.url", get_database_url())
 target_metadata = SQLModel.metadata
 
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
-    url = config.get_main_option("sqlalchemy.url")
-    context.configure(url=url, target_metadata=target_metadata, literal_binds=True)
+    context.configure(url=get_sync_database_url(), target_metadata=target_metadata, literal_binds=True)
 
     with context.begin_transaction():
         context.run_migrations()
@@ -70,7 +52,7 @@ def run_migrations_online() -> None:
 
     from sqlalchemy import create_engine
 
-    connectable = create_engine(get_database_url())
+    connectable = create_engine(get_sync_database_url())
 
     with connectable.connect() as connection:
         context.configure(

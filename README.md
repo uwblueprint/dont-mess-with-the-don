@@ -280,6 +280,23 @@ API responses return resolved URLs in the fields `headline_image_url`, `post_eve
 
 **Deleting files:** when a row stops using a headline image, post-event photo or profile picture (it's replaced, removed or the row is deleted), the service adds the key to `unused_files` in the same transaction (`note_unused_files` in `app/utilities/unused_files.py`). The `delete_unused_files` job runs every 5 minutes and deletes those files, skipping any that something still uses, since a series shares its image with its events. If R2 fails, it tries again in the next run. Waiver templates and signed waivers are never deleted.
 
+## Production settings
+
+Set these where the backend is deployed. With `APP_ENV=production`, the app doesn't start if another one is missing, except `STRIKE_NO_SHOW_START`.
+
+| Variable | Value |
+|---|---|
+| `APP_ENV` | `production` |
+| `DATABASE_URL` | The Postgres address as the host gives it. `postgres://`, `?sslmode=require` and `?host=/cloudsql/...` work. Other options are only used by migrations |
+| `FIREBASE_PROJECT_ID` | The project the frontend logs in with. See [Auth](#auth) |
+| `FRONTEND_URL` | `https://<frontend domain>`. See [Frontend URL](#frontend-url) |
+| `CORS_ORIGINS` | The sites that may call the API, as a JSON list: `["https://<frontend domain>"]`, with no `/` at the end |
+| `R2_...` | See [Object storage](#object-storage-cloudflare-r2) |
+| `RESEND_API_KEY`, `EMAIL_FROM` | See [Email](#email-resend) |
+| `STRIKE_NO_SHOW_START` | The launch date. See [Strikes](#strikes) |
+
+Run one server process, and pick a host that never puts it to sleep: the jobs that send emails, give strikes and release spots run inside it.
+
 ## Frontend URL
 
 The backend builds some links that point at the frontend (for example event check-in links). It reads the frontend's base URL from `FRONTEND_URL` in the root `.env`, defaulting to `http://localhost:3000`. Set it in every deployed environment, e.g. `FRONTEND_URL=https://<frontend domain>`.
@@ -327,6 +344,13 @@ People get strikes for missing events. They're stored in the `strikes` table and
 Admins get numbers about past events and people from `/analytics/...` (`analytics_service.py`). Only events that are over count, and never cancelled ones or drafts. A no-show had a spot and didn't come. That's the same rule the strike job uses (`app/utilities/no_shows.py`), so removing someone's strike doesn't change the numbers. **Frontend:** the page for one event also needs `GET /events/{id}/roster` for the list of people and `GET /events/{id}/feedback` for the answers. Leave empty filters out of `GET /analytics/people`: an empty `city` or `gender` finds only the people who didn't give one.
 
 Staff can download the lists as CSV files: `/analytics/events/export`, `/analytics/people/export` (same filters) and `/events/{id}/roster/export`. **Frontend:** download them as a blob, or Excel garbles accents. Text that Excel would run as a formula gets a `'` in front (`app/utilities/csv_response.py`), because people choose their own names.
+
+## Using the API from the frontend
+
+- **Times** have no timezone and are Toronto time. Events also accept times with a `Z` or an offset and convert them. Series don't: `10:00:00Z` as a `start_time` is 10:00 in Toronto.
+- **Creating an event or series from an event type:** the form has to copy the type's settings and send them, above all `waiver_template_id`. Without it, nobody is asked to accept the waiver. The backend only fills in `notification_body`.
+- **Registration questions:** `POST /registrations/` doesn't check that the event's form was answered. Send the answers to `POST /form_submissions/` too.
+- **Pages that emails and QR codes link to:** `/confirm/<group id>`, `/check-in?event=<id>&token=<token>` and `/events/<id>`.
 
 ## Auth
 
