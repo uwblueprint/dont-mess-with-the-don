@@ -14,6 +14,7 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
     """
     from .email_jobs import send_due_emails
     from .event_generation_jobs import generate_recurring_events
+    from .file_cleanup_jobs import delete_unused_files
     from .publishing_jobs import publish_scheduled_events
     from .strike_jobs import issue_no_show_strikes
 
@@ -36,5 +37,10 @@ def init_jobs(scheduler_service: SchedulerService) -> None:
     scheduler_service.add_cron_job(
         send_due_emails,
         job_id="send_due_emails",
+        minute="*/5",
+    )
+    scheduler_service.add_cron_job(
+        delete_unused_files,
+        job_id="delete_unused_files",
         minute="*/5",
     )

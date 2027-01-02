@@ -16,6 +16,7 @@ from app.utilities.publishing import UNPUBLISHED, check_publish_at
 from app.utilities.recurrence import occurrence_datetimes, starts_without_an_event
 from app.utilities.registration_window import check_event_window
 from app.utilities.spots import get_spot_counts, lock_event
+from app.utilities.unused_files import note_unused_files
 
 
 class RegistrationTypeLockedError(ValueError):
@@ -159,8 +160,10 @@ class EventService:
             if update_data.get("event_series_id", event.event_series_id) != event.event_series_id:
                 event.series_date = None
             previous_publish_at = event.publish_at
+            previous_files = _files(event)
             for field, value in update_data.items():
                 setattr(event, field, value)
+            note_unused_files(session, previous_files - _files(event))
             rescheduled = event.publish_at != previous_publish_at
             check_publish_at(event, toronto_now(), rescheduled=rescheduled)
             check_event_window(
@@ -213,9 +216,7 @@ class EventService:
     async def delete_event(self, session: AsyncSession, event_id: UUID) -> bool:
         """Delete event by ID"""
         try:
-            statement = select(Event).where(Event.id == event_id)
-            result = await session.execute(statement)
-            event = result.scalars().first()
+            event = await lock_event(session, event_id)
 
             if not event:
                 self.logger.error(f"Event with id {event_id} not found")
@@ -228,6 +229,7 @@ class EventService:
                         "This event's series would create it again. Cancel the event instead"
                     )
 
+            note_unused_files(session, _files(event))
             await session.delete(event)
             await session.commit()
             return True
@@ -252,6 +254,11 @@ class EventService:
         published = len(result.all())
         await session.commit()
         return published
+
+
+def _files(event: Event) -> set[str]:
+    """The keys of every file the event uses."""
+    return {event.headline_image_key, *(event.post_event_photo_keys or [])}
 
 
 async def _would_be_created_again(

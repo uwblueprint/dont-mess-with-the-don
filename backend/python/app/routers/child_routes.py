@@ -7,7 +7,7 @@ from app.models import get_session
 from app.models.enum import UserProfileType
 from app.models.user import ChildCreate, ChildUpdate, User, UserCreate, UserRead, UserUpdate
 from app.serializers.user import user_read
-from app.services.implementations.user_service import UserService
+from app.services.implementations.user_service import ProfilePicKeyError, UserService
 from app.services.interfaces.storage_service import IStorageService
 
 # Must be included before user_routes, or GET /users/me/children matches /users/{user_id}/children
@@ -59,8 +59,11 @@ async def update_child(
     existing = await user_service.get_user(session, child_id)
     if existing is None or existing.guardian_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Child not found")
-    updated = await user_service.update_user(
-        session, child_id, UserUpdate(**child.model_dump(exclude_unset=True))
-    )
+    try:
+        updated = await user_service.update_user(
+            session, child_id, UserUpdate(**child.model_dump(exclude_unset=True))
+        )
+    except ProfilePicKeyError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     assert updated is not None
     return user_read(updated, storage)

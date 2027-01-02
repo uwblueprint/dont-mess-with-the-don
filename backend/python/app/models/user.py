@@ -174,8 +174,8 @@ class UserRegister(SQLModel):
         return v
 
 
-class UserSelfUpdate(SQLModel):
-    """PATCH /users/me request: the fields people can change on their own profile"""
+class ProfileFields(SQLModel):
+    """The profile fields people fill in for themselves and their children"""
 
     first_name: str | None = Field(default=None, min_length=1, max_length=255)
     last_name: str | None = Field(default=None, min_length=1, max_length=255)
@@ -189,7 +189,13 @@ class UserSelfUpdate(SQLModel):
     region: str | None = Field(default=None, max_length=255)
 
 
-class ChildCreate(UserSelfUpdate):
+class UserSelfUpdate(ProfileFields):
+    """PATCH /users/me request: the fields people can change on their own profile"""
+
+    profile_pic_key: ObjectKey | None = Field(default=None, max_length=500)
+
+
+class ChildCreate(ProfileFields):
     """POST /users/me/children request"""
 
     first_name: str = Field(min_length=1, max_length=255)
