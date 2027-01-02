@@ -6,7 +6,7 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
-from app.models.enum import EventStatusEnum
+from app.models.enum import EventRegistrationTypeEnum, EventStatusEnum
 from app.models.event import Event, EventCreate, EventUpdate
 from app.models.event_type import EventType
 from app.services.implementations.check_in_service import toronto_now
@@ -18,6 +18,10 @@ from app.utilities.spots import get_spot_counts, lock_event
 
 class RegistrationTypeLockedError(ValueError):
     """The registration type can't change because someone is already registered."""
+
+
+class LotteryDrawRefusedError(ValueError):
+    """The lottery can't be drawn, or already was."""
 
 
 class UnpublishRefusedError(ValueError):
@@ -164,6 +168,37 @@ class EventService:
             return event
         except Exception as error:
             self.logger.error(f"Failed to update event: {error!s}")
+            await session.rollback()
+            raise error
+
+    async def draw_lottery(self, session: AsyncSession, event_id: UUID) -> Event | None:
+        """Give a lottery's spots to random groups. Everyone else stays on the waitlist."""
+        try:
+            event = await lock_event(session, event_id)
+
+            if not event:
+                self.logger.error(f"Event with id {event_id} not found")
+                return None
+
+            now = toronto_now()
+            if event.registration_type != EventRegistrationTypeEnum.LOTTERY:
+                raise LotteryDrawRefusedError("This event isn't a lottery")
+            if event.lottery_drawn_at is not None:
+                raise LotteryDrawRefusedError("This lottery has already been drawn")
+            if event.event_status != "published" or event.start_datetime <= now:
+                raise LotteryDrawRefusedError("This event has started or isn't published")
+            if now < (event.registration_closes_at or event.start_datetime):
+                raise LotteryDrawRefusedError("Entries for this lottery are still open")
+
+            # fill_spots does nothing until this is set
+            event.lottery_drawn_at = now
+            await self.waitlist_service.fill_spots(session, event, now)
+
+            await session.commit()
+            await session.refresh(event)
+            return event
+        except Exception as error:
+            self.logger.error(f"Failed to draw lottery: {error!s}")
             await session.rollback()
             raise error
 
