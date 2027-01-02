@@ -8,7 +8,7 @@ from app.dependencies.services import get_storage_service, get_user_service
 from app.models import get_session
 from app.models.user import User, UserRead, UserRegister, UserSelfUpdate, UserUpdate
 from app.serializers.user import user_read
-from app.services.implementations.user_service import UserService
+from app.services.implementations.user_service import ProfilePicKeyError, UserService
 from app.services.interfaces.storage_service import IStorageService
 
 # Must be included before user_routes, or GET /users/me matches /users/{user_id}
@@ -63,6 +63,8 @@ async def update_me(
         updated_user = await user_service.update_user(
             session, current_user.id, UserUpdate(**user.model_dump(exclude_unset=True))
         )
+    except ProfilePicKeyError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

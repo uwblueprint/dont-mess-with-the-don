@@ -8,6 +8,7 @@ from sqlmodel import select
 from app.models.event_type import EventType, EventTypeCreate, EventTypeUpdate
 from app.services.interfaces.event_type_service import IEventTypeService
 from app.utilities.registration_window import check_default_window
+from app.utilities.unused_files import note_unused_files
 
 
 class EventTypeService(IEventTypeService):
@@ -60,7 +61,7 @@ class EventTypeService(IEventTypeService):
     ) -> EventType | None:
         """Update existing event type"""
         try:
-            statement = select(EventType).where(EventType.id == event_type_id)
+            statement = select(EventType).where(EventType.id == event_type_id).with_for_update()
             result = await session.execute(statement)
             event_type = result.scalars().first()
 
@@ -79,8 +80,11 @@ class EventTypeService(IEventTypeService):
             ):
                 if field in event_type_data.model_fields_set:
                     update_data[field] = getattr(event_type_data, field)
+            previous_image = event_type.headline_image_key
             for field, value in update_data.items():
                 setattr(event_type, field, value)
+            if event_type.headline_image_key != previous_image:
+                note_unused_files(session, {previous_image})
             check_default_window(
                 event_type.registration_type,
                 event_type.registration_opens_hours_before,
@@ -104,7 +108,7 @@ class EventTypeService(IEventTypeService):
     async def delete_event_type(self, session: AsyncSession, event_type_id: UUID) -> bool:
         """Delete event type by ID"""
         try:
-            statement = select(EventType).where(EventType.id == event_type_id)
+            statement = select(EventType).where(EventType.id == event_type_id).with_for_update()
             result = await session.execute(statement)
             event_type = result.scalars().first()
 
@@ -112,6 +116,7 @@ class EventTypeService(IEventTypeService):
                 self.logger.error(f"Event type with id {event_type_id} not found")
                 return False
 
+            note_unused_files(session, {event_type.headline_image_key})
             await session.delete(event_type)
             await session.commit()
             return True

@@ -6,10 +6,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
+from sqlmodel.sql.expression import SelectOfScalar
 
 from app.models.enum import UserProfileType
 from app.models.user import User, UserCreate, UserRegister, UserUpdate
 from app.services.interfaces.user_service import IUserService
+from app.utilities.unused_files import note_unused_files
+
+
+class ProfilePicKeyError(ValueError):
+    """The picture isn't one that was uploaded for this person."""
 
 
 class UserService(IUserService):
@@ -123,8 +129,7 @@ class UserService(IUserService):
     ) -> User | None:
         """Update existing user"""
         try:
-            statement = select(User).where(User.id == user_id)
-            result = await session.execute(statement)
+            result = await session.execute(_locked_user(user_id))
             user = result.scalars().first()
 
             if not user:
@@ -132,6 +137,14 @@ class UserService(IUserService):
                 return None
 
             update_data = user_data.model_dump(exclude_unset=True)
+            old_pic = user.profile_pic_key
+            new_pic = update_data.get("profile_pic_key", old_pic)
+            if new_pic != old_pic:
+                # Otherwise someone could save, and then open, anyone's private file
+                if new_pic and not new_pic.startswith(f"users/{user_id}/profile-pic/"):
+                    raise ProfilePicKeyError("Upload the picture for this person first")
+                if old_pic:
+                    note_unused_files(session, {old_pic})
             for field, value in update_data.items():
                 setattr(user, field, value)
 
@@ -148,14 +161,15 @@ class UserService(IUserService):
     async def delete_user(self, session: AsyncSession, user_id: int) -> bool:
         """Delete user by ID"""
         try:
-            statement = select(User).where(User.id == user_id)
-            result = await session.execute(statement)
+            result = await session.execute(_locked_user(user_id))
             user = result.scalars().first()
 
             if not user:
                 self.logger.warning(f"User with id {user_id} not found")
                 return False
 
+            if user.profile_pic_key:
+                note_unused_files(session, {user.profile_pic_key})
             await session.delete(user)
             await session.commit()
             return True
@@ -163,3 +177,14 @@ class UserService(IUserService):
             self.logger.error(f"Failed to delete user: {error!s}")
             await session.rollback()
             raise error
+
+
+def _locked_user(user_id: int) -> SelectOfScalar[User]:
+    """Loads the user as they are now and locks their row until the transaction ends"""
+    return (
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        # Without this, an already loaded user would keep their values from before the lock
+        .execution_options(populate_existing=True)
+    )

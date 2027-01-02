@@ -7,6 +7,7 @@ from sqlmodel import select
 from app.models.event_series import EventSeries, EventSeriesCreate, EventSeriesUpdate
 from app.services.interfaces.event_series_service import IEventSeriesService
 from app.utilities.registration_window import check_default_window
+from app.utilities.unused_files import note_unused_files
 
 
 class EventSeriesService(IEventSeriesService):
@@ -55,7 +56,9 @@ class EventSeriesService(IEventSeriesService):
     ) -> EventSeries | None:
         """Update existing event series"""
         try:
-            statement = select(EventSeries).where(EventSeries.id == event_series_id)
+            statement = (
+                select(EventSeries).where(EventSeries.id == event_series_id).with_for_update()
+            )
             result = await session.execute(statement)
             event_series = result.scalars().first()
 
@@ -64,8 +67,11 @@ class EventSeriesService(IEventSeriesService):
                 return None
 
             update_data = event_series_data.model_dump(exclude_unset=True)
+            previous_image = event_series.headline_image_key
             for field, value in update_data.items():
                 setattr(event_series, field, value)
+            if event_series.headline_image_key != previous_image:
+                note_unused_files(session, {previous_image})
             check_default_window(
                 event_series.registration_type,
                 event_series.registration_opens_hours_before,
@@ -83,7 +89,9 @@ class EventSeriesService(IEventSeriesService):
     async def delete_event_series(self, session: AsyncSession, event_series_id: UUID) -> bool:
         """Delete event series by ID"""
         try:
-            statement = select(EventSeries).where(EventSeries.id == event_series_id)
+            statement = (
+                select(EventSeries).where(EventSeries.id == event_series_id).with_for_update()
+            )
             result = await session.execute(statement)
             event_series = result.scalars().first()
 
@@ -91,6 +99,7 @@ class EventSeriesService(IEventSeriesService):
                 self.logger.error(f"Event series with id {event_series_id} not found")
                 return False
 
+            note_unused_files(session, {event_series.headline_image_key})
             await session.delete(event_series)
             await session.commit()
             return True
