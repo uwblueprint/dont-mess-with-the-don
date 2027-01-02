@@ -215,7 +215,8 @@ class StrikeService:
         It isn't tied to a registration.
         """
         now = now or toronto_now()
-        if await session.get(User, data.user_id) is None:
+        user = await session.get(User, data.user_id)
+        if user is None or user.deleted_at is not None:
             raise StrikeTargetNotFoundError(f"User {data.user_id} does not exist")
         if data.event_id is not None and await session.get(Event, data.event_id) is None:
             raise StrikeTargetNotFoundError(f"Event {data.event_id} does not exist")

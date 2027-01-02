@@ -35,7 +35,8 @@ async def lock_event(session: AsyncSession, event_id: UUID) -> Event | None:
     result = await session.execute(
         select(Event)
         .where(Event.id == event_id)
-        .with_for_update()
+        # Anything that only points at the event, like a check-in, doesn't have to wait
+        .with_for_update(key_share=True)
         # Without this, an already loaded event would keep its values from before the lock
         .execution_options(populate_existing=True)
     )

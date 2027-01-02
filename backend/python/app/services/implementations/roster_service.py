@@ -26,7 +26,10 @@ class RosterService:
         self.strike_service = StrikeService(logger)
 
     async def get_roster(self, session: AsyncSession, event_id: UUID) -> RosterRead:
-        """Each person once: registered people in sign-up order, then drop-ins by attended_at."""
+        """Each person once: registered people in sign-up order, then drop-ins by attended_at.
+
+        People who deleted their account only count in the totals.
+        """
         event = await session.get(Event, event_id)
         if event is None:
             raise EventNotFoundError(f"Event with id {event_id} not found")
@@ -99,7 +102,7 @@ class RosterService:
                 checked_in=sum(person.checked_in for person in people),
                 capacity=event.max_attendees,
             ),
-            people=people,
+            people=[person for person in people if rows[person.user_id][0].deleted_at is None],
         )
 
     async def get_contacts(self, session: AsyncSession, roster: RosterRead) -> dict[int, User]:

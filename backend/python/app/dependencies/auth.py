@@ -109,7 +109,7 @@ async def ensure_can_act_for(session: AsyncSession, current_user: User, user_id:
     if current_user.role == UserRole.ADMIN or current_user.id == user_id:
         return
     user = await session.get(User, user_id)
-    if user is None or user.guardian_id != current_user.id:
+    if user is None or user.guardian_id != current_user.id or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only do this for yourself or your children",

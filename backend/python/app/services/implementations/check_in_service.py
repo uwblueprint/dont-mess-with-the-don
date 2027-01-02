@@ -115,7 +115,9 @@ class CheckInService:
     ) -> CheckInStatusRead:
         """The event, its check-in window, and the caller and their children."""
         children_result = await session.execute(
-            select(User).where(User.guardian_id == caller.id).order_by(col(User.id))
+            select(User)
+            .where(User.guardian_id == caller.id, col(User.deleted_at).is_(None))
+            .order_by(col(User.id))
         )
         drop_in = event.registration_type == EventRegistrationTypeEnum.DROPIN
         people = []
