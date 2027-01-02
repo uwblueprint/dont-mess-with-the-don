@@ -25,9 +25,10 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan management"""
     init_models()
 
-    # In production, a missing R2 or Resend setting fails the deploy instead of the first
-    # request. Dev/test stay lazy and fall back to placeholder URLs and logged emails.
+    # In production, a missing setting fails the deploy instead of the first request.
+    # Dev/test stay lazy and fall back to placeholder URLs and logged emails.
     if settings.is_production:
+        settings.check_production_settings()
         get_storage_service()
         get_email_service()
 

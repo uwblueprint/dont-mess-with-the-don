@@ -2,7 +2,7 @@ import os
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from sqlalchemy import Engine
+from sqlalchemy import URL, Engine, make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -17,12 +17,13 @@ async_engine: AsyncEngine | None = None
 async_session_maker_instance: async_sessionmaker[AsyncSession] | None = None
 
 
-def get_database_url() -> str:
-    """Get database URL based on environment"""
+def get_sync_database_url() -> URL:
+    """Get database URL based on environment, for migrations and the seed script"""
     if os.getenv("APP_ENV") == "production":
-        return os.getenv("DATABASE_URL", "").replace("postgresql://", "postgresql+asyncpg://")
-    else:
-        return "postgresql+asyncpg://{username}:{password}@{host}:5432/{db}".format(
+        # Some hosts write it as postgres://, which SQLAlchemy doesn't accept
+        return make_url(os.getenv("DATABASE_URL", "")).set(drivername="postgresql")
+    return make_url(
+        "postgresql://{username}:{password}@{host}:5432/{db}".format(
             username=os.getenv("POSTGRES_USER"),
             password=os.getenv("POSTGRES_PASSWORD"),
             host=os.getenv("DB_HOST"),
@@ -32,23 +33,36 @@ def get_database_url() -> str:
                 else os.getenv("POSTGRES_DB_DEV")
             ),
         )
+    )
+
+
+def get_database_url() -> URL:
+    """The same URL for the app, with the options asyncpg also has. It calls `sslmode` `ssl`"""
+    url = get_sync_database_url()
+    names = {"host": "host", "port": "port", "sslmode": "ssl"}
+    options = {names[name]: value for name, value in url.query.items() if name in names}
+    return url.set(drivername="postgresql+asyncpg", query=options)
 
 
 def init_database() -> None:
     """Initialize database engines and session makers"""
     global engine, async_engine, async_session_maker_instance
 
-    database_url = get_database_url()
-    sync_database_url = database_url.replace("postgresql+asyncpg://", "postgresql://")
-
     app_env = os.getenv("APP_ENV", "development")
     echo_sql = app_env in ("development", "testing")
 
     # Synchronous engine for migrations
-    engine = create_engine(sync_database_url, echo=echo_sql)
+    engine = create_engine(get_sync_database_url(), echo=echo_sql)
 
     # Asynchronous engine for application
-    async_engine = create_async_engine(database_url, echo=echo_sql)
+    async_engine = create_async_engine(
+        get_database_url(),
+        echo=echo_sql,
+        # Errors are logged, and shouldn't include people's details in production
+        hide_parameters=not echo_sql,
+        # Reconnect if the database restarted or closed an idle connection
+        pool_pre_ping=True,
+    )
 
     # Async session maker
     async_session_maker_instance = async_sessionmaker(async_engine, expire_on_commit=False)
