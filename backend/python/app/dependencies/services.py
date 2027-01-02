@@ -5,6 +5,7 @@ from app.config import Settings, settings
 from app.services.implementations.attendance_service import AttendanceService
 from app.services.implementations.check_in_service import CheckInService
 from app.services.implementations.confirmation_request_service import ConfirmationRequestService
+from app.services.implementations.confirmation_service import ConfirmationService
 from app.services.implementations.email_service import ResendEmailService
 from app.services.implementations.entity_service import EntityService
 from app.services.implementations.event_series_service import EventSeriesService
@@ -74,6 +75,13 @@ def get_confirmation_request_service() -> ConfirmationRequestService:
     """Get confirmation request service instance"""
     logger = get_logger()
     return ConfirmationRequestService(logger)
+
+
+@lru_cache
+def get_confirmation_service() -> ConfirmationService:
+    """Get confirmation service instance"""
+    logger = get_logger()
+    return ConfirmationService(logger)
 
 
 @lru_cache

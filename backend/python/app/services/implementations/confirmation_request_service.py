@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import ColumnElement, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
@@ -12,9 +13,10 @@ from app.models.confirmation_requests import (
     ConfirmationRequestCreate,
     ConfirmationRequestUpdate,
 )
-from app.models.enum import ConfirmationRequestStatusEnum
+from app.models.enum import ConfirmationRequestStatusEnum, RegistrationStatusEnum
 from app.models.registration import Registration
 from app.services.interfaces.confirmation_request_service import IConfirmationRequestService
+from app.utilities.spots import lock_event
 
 TIME_TO_REPLY = timedelta(hours=48)
 REPLY_BEFORE_EVENT = timedelta(hours=24)
@@ -28,6 +30,17 @@ def calculate_confirmation_deadline(event_start: datetime, sent_at: datetime) ->
     """
     time_left = event_start - sent_at
     return sent_at + min(TIME_TO_REPLY, max(time_left - REPLY_BEFORE_EVENT, time_left / 2))
+
+
+def unanswered() -> ColumnElement[bool]:
+    """Requests that still need an answer, if their registration is accepted.
+
+    The same rule as `shown_status`.
+    """
+    return and_(
+        col(ConfirmationRequest.confirmation_time).is_(None),
+        col(ConfirmationRequest.email_status) != ConfirmationRequestStatusEnum.CONFIRMED,
+    )
 
 
 class RegistrationNotFoundError(ValueError):
@@ -113,6 +126,48 @@ class ConfirmationRequestService(IConfirmationRequestService):
             for registration_id in registration_ids
             if registration_id not in already_added
         )
+
+    async def confirm_group(self, session: AsyncSession, group_id: UUID, now: datetime) -> None:
+        """Confirm everyone in a group who still has to. The caller locks the event, and commits."""
+        result = await session.execute(
+            select(ConfirmationRequest)
+            .join(Registration, col(Registration.id) == col(ConfirmationRequest.registration_id))
+            .where(
+                Registration.group_id == group_id,
+                Registration.status == RegistrationStatusEnum.ACCEPTED,
+                unanswered(),
+            )
+            .execution_options(populate_existing=True)
+        )
+        # Loaded rows are saved in id order. One UPDATE could lock them in any order and deadlock
+        for request in result.scalars():
+            request.email_status = ConfirmationRequestStatusEnum.CONFIRMED
+            request.confirmation_time = now
+            request.updated_at = now
+
+    async def confirm_by_checking_in(
+        self, session: AsyncSession, user_id: int, event_id: UUID, now: datetime
+    ) -> None:
+        """Confirm this person's group, if they still have to. Commits."""
+        result = await session.execute(
+            select(Registration.group_id)
+            .join(
+                ConfirmationRequest,
+                col(ConfirmationRequest.registration_id) == col(Registration.id),
+            )
+            .where(
+                Registration.user_id == user_id,
+                Registration.event_instance_id == event_id,
+                Registration.status == RegistrationStatusEnum.ACCEPTED,
+                unanswered(),
+            )
+        )
+        group_id = result.scalar_one_or_none()
+        if group_id is None:
+            return
+        await lock_event(session, event_id)
+        await self.confirm_group(session, group_id, now)
+        await session.commit()
 
     async def create_confirmation_request(
         self, session: AsyncSession, data: ConfirmationRequestCreate

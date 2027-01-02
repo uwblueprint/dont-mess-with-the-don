@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import ensure_can_act_for, get_current_user
-from app.dependencies.services import get_check_in_service
+from app.dependencies.services import get_check_in_service, get_confirmation_request_service
 from app.models import get_session
 from app.models.check_in import (
     CheckInPersonResult,
@@ -22,6 +22,7 @@ from app.services.implementations.check_in_service import (
     InvalidCheckInTokenError,
     toronto_now,
 )
+from app.services.implementations.confirmation_request_service import ConfirmationRequestService
 from app.utilities.publishing import UNPUBLISHED
 
 # Token-gated check-in for any logged-in user (the token comes from the event's QR code)
@@ -67,6 +68,9 @@ async def check_in(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     check_in_service: CheckInService = Depends(get_check_in_service),
+    confirmation_request_service: ConfirmationRequestService = Depends(
+        get_confirmation_request_service
+    ),
 ) -> CheckInResponse:
     """Check in the caller, or the given people (the caller and/or their children)"""
     assert current_user.id is not None
@@ -97,6 +101,10 @@ async def check_in(
     drop_in = event.registration_type == EventRegistrationTypeEnum.DROPIN
     results = []
     for user_id in user_ids:
+        if not drop_in:
+            await confirmation_request_service.confirm_by_checking_in(
+                session, user_id, event_id, now
+            )
         result = await check_in_service.check_in_person(
             session, event_id, user_id, now, drop_in=drop_in
         )

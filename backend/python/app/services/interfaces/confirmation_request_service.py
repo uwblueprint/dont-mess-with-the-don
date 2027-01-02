@@ -38,6 +38,16 @@ class IConfirmationRequestService(ABC):
         pass
 
     @abstractmethod
+    async def confirm_group(self, session: AsyncSession, group_id: UUID, now: datetime) -> None:
+        pass
+
+    @abstractmethod
+    async def confirm_by_checking_in(
+        self, session: AsyncSession, user_id: int, event_id: UUID, now: datetime
+    ) -> None:
+        pass
+
+    @abstractmethod
     async def create_confirmation_request(
         self, session: AsyncSession, data: ConfirmationRequestCreate
     ) -> ConfirmationRequest:

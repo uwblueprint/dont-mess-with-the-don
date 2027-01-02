@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from app.config import settings
 from app.models.attendance import Attendance
+from app.models.confirmation_requests import ConfirmationRequest
 from app.models.enum import RegistrationStatusEnum, StrikeReasonEnum
 from app.models.strike import Strike
 from app.services.implementations.strike_service import StrikeService
@@ -127,6 +128,32 @@ async def test_no_strike_for_registrations_that_are_not_accepted(
     await db_session.commit()
 
     assert await service.issue_no_show_strikes(db_session, now=NOW) == 0
+
+
+@pytest.mark.parametrize(
+    ("request_fields", "strikes"),
+    [
+        (None, 1),
+        ({"email_status": "pending"}, 0),
+        ({"email_status": "sent", "deadline": NOW + timedelta(hours=1)}, 0),
+        ({"email_status": "sent", "deadline": NOW - timedelta(days=1)}, 0),
+        ({"email_status": "confirmed", "confirmation_time": NOW - timedelta(days=1)}, 1),
+        ({"email_status": "sent", "confirmation_time": NOW - timedelta(days=1)}, 1),
+    ],
+    ids=["never asked", "never emailed", "no answer", "past the deadline", "confirmed", "by staff"],
+)
+async def test_no_strike_for_someone_who_never_confirmed(
+    db_session, service, registration_for_event, request_fields, strikes
+):
+    registration, never_asked = await registration_for_event(), await registration_for_event()
+    if request_fields is not None:
+        db_session.add(ConfirmationRequest(registration_id=registration.id, **request_fields))
+    await db_session.commit()
+
+    await service.issue_no_show_strikes(db_session, now=NOW)
+
+    given = [strike.registration_id for strike in await _strikes(db_session)]
+    assert sorted(given) == [registration.id, never_asked.id][1 - strikes :]
 
 
 async def test_no_strike_when_the_event_was_cancelled(db_session, service, registration_for_event):
