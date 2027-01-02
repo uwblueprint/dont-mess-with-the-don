@@ -85,6 +85,7 @@ class EventTypeRead(EventTypeBase):
     """EventType response model"""
 
     headline_image_key: str | None  # type: ignore[assignment]  # only for admins
+    notification_body: str | None  # only for admins
     headline_image_url: str
     id: UUID
 

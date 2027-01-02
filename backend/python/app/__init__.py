@@ -1,11 +1,13 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.dependencies.services import (
     get_email_service,
+    get_logger,
     get_scheduler_service,
     get_storage_service,
 )
@@ -43,6 +45,15 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         scheduler_service.stop()
 
 
+async def log_server_error(request: Request, error: HTTPException) -> Response:
+    """Routes answer "An unexpected error occurred", so the log has to say what it was."""
+    if error.status_code >= 500:
+        get_logger().error(
+            f"{request.method} {request.url.path} failed", exc_info=error.__cause__ or error
+        )
+    return await http_exception_handler(request, error)
+
+
 def create_app() -> FastAPI:
     """Create and configure FastAPI application"""
 
@@ -68,6 +79,8 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    app.add_exception_handler(HTTPException, log_server_error)  # type: ignore[arg-type]
 
     init_routers(app)
 

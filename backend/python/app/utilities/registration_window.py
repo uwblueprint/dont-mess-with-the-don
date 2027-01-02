@@ -1,4 +1,4 @@
-"""Rules for when registration opens and closes."""
+"""Rules for when events start and end, and when registration opens and closes."""
 
 from datetime import datetime
 
@@ -7,6 +7,15 @@ from app.models.enum import EventRegistrationTypeEnum
 
 class RegistrationWindowError(ValueError):
     """The registration opening and closing times don't work together."""
+
+
+class EventTimesError(ValueError):
+    """The event would end before it starts."""
+
+
+def check_event_times(start: datetime, end: datetime) -> None:
+    if end <= start:
+        raise EventTimesError("An event must end after it starts")
 
 
 def check_event_window(

@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import is_admin, require_admin
@@ -10,6 +11,7 @@ from app.models.event_type import EventTypeCreate, EventTypeRead, EventTypeUpdat
 from app.serializers.event_type import event_type_read
 from app.services.implementations.event_type_service import EventTypeService
 from app.services.interfaces.storage_service import IStorageService
+from app.utilities.references import UnknownIdError
 from app.utilities.registration_window import RegistrationWindowError
 
 router = APIRouter(prefix="/event-types", tags=["event-types"])
@@ -61,6 +63,8 @@ async def create_event_type(
     try:
         created_event_type = await event_type_service.create_event_type(session, event_type_data)
         return event_type_read(created_event_type, storage, include_keys=True)
+    except UnknownIdError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except Exception as e:
@@ -85,7 +89,7 @@ async def update_event_type(
         updated_event_type = await event_type_service.update_event_type(
             session, event_type_id, event_type_data
         )
-    except RegistrationWindowError as e:
+    except (RegistrationWindowError, UnknownIdError) as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
@@ -116,6 +120,11 @@ async def delete_event_type(
     """Delete an event type by ID"""
     try:
         deleted = await event_type_service.delete_event_type(session, event_type_id)
+    except IntegrityError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This event type has events or series, so it can't be deleted",
+        ) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

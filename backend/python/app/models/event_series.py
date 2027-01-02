@@ -169,13 +169,25 @@ class EventSeriesUpdate(SQLModel):
 
     @field_validator("recurrence")
     @classmethod
-    def validate_recurrence(cls, value: str | None) -> str | None:
-        if value is None:
-            return value
+    def validate_recurrence(cls, value: str) -> str:
         return EventSeriesBase.validate_recurrence(value)
 
     @field_validator(
-        "event_status", "registration_type", "max_waitlist", "sign_up_mode", mode="before"
+        "recurrence",
+        "is_active",
+        "name",
+        "description",
+        "location",
+        "max_attendees",
+        "max_waitlist",
+        "event_status",
+        "headline_image_key",
+        "start_time",
+        "end_time",
+        "notes",
+        "registration_type",
+        "sign_up_mode",
+        mode="before",
     )
     @classmethod
     def reject_null_required_fields(cls, value: object) -> object:

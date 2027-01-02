@@ -2,6 +2,8 @@ from uuid import uuid4
 
 import pytest
 
+from app.dependencies.auth import get_optional_user
+
 BASE = "/event-types/"
 
 VALID_PAYLOAD = {
@@ -44,6 +46,22 @@ async def test_event_type_response_has_public_image_url_and_gives_admins_the_key
     body = response.json()
     assert body["headline_image_url"] == "https://public.test/headline-images/poker.png"
     assert body["headline_image_key"] == "headline-images/poker.png"
+
+
+async def test_only_admins_see_the_default_message(app, client):
+    created = await client.post(
+        BASE, json={**VALID_PAYLOAD, "notification_body": "The gate code is 1234"}
+    )
+    urls = (BASE, f"{BASE}{created.json()['id']}")
+    for url in urls:
+        assert "gate code" in (await client.get(url)).text
+
+    app.dependency_overrides[get_optional_user] = lambda: None
+
+    for url in urls:
+        response = await client.get(url)
+        assert response.status_code == 200
+        assert "gate code" not in response.text
 
 
 async def test_get_event_types_returns_200(client):

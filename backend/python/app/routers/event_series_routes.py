@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies.auth import require_admin
@@ -12,6 +13,7 @@ from app.serializers.event_series import event_series_read
 from app.services.implementations.event_series_service import EventSeriesService
 from app.services.interfaces.storage_service import IStorageService
 from app.services.jobs.event_generation_jobs import generate_recurring_events
+from app.utilities.references import UnknownIdError
 from app.utilities.registration_window import RegistrationWindowError
 
 router = APIRouter(
@@ -70,6 +72,8 @@ async def create_event_series(
         if event_series.event_status == EventSeriesStatusEnum.PUBLISHED:
             background_tasks.add_task(generate_recurring_events)
         return event_series_read(created_event_series, storage)
+    except UnknownIdError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -90,7 +94,7 @@ async def update_event_series(
         updated_event_series = await event_series_service.update_event_series(
             session, event_series_id, event_series
         )
-    except RegistrationWindowError as e:
+    except (RegistrationWindowError, UnknownIdError) as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(
@@ -115,6 +119,11 @@ async def delete_event_series(
 ) -> None:
     try:
         success = await event_series_service.delete_event_series(session, event_series_id)
+    except IntegrityError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This series has events, so it can't be deleted. Turn it off instead",
+        ) from e
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -14,7 +14,8 @@ from app.services.implementations.check_in_service import toronto_now
 from app.services.implementations.waitlist_service import WaitlistService
 from app.utilities.publishing import UNPUBLISHED, check_publish_at
 from app.utilities.recurrence import occurrence_datetimes, starts_without_an_event
-from app.utilities.registration_window import check_event_window
+from app.utilities.references import check_ids_exist
+from app.utilities.registration_window import check_event_times, check_event_window
 from app.utilities.spots import get_spot_counts, lock_event
 from app.utilities.unused_files import note_unused_files
 
@@ -110,6 +111,7 @@ class EventService:
         """Create new event"""
         try:
             data = event_data.model_dump()
+            await check_ids_exist(session, data)
             provided = data.get("notification_body")
             if provided is None or not provided.strip():
                 data["notification_body"] = await self.default_notification_body(
@@ -140,6 +142,7 @@ class EventService:
                 return None
 
             update_data = event_data.model_dump(exclude_unset=True)
+            await check_ids_exist(session, update_data)
             new_type = update_data.get("registration_type", event.registration_type)
             if new_type != event.registration_type:
                 counts = (await get_spot_counts(session, [event_id]))[event_id]
@@ -166,6 +169,7 @@ class EventService:
             note_unused_files(session, previous_files - _files(event))
             rescheduled = event.publish_at != previous_publish_at
             check_publish_at(event, toronto_now(), rescheduled=rescheduled)
+            check_event_times(event.start_datetime, event.end_datetime)
             check_event_window(
                 event.registration_type,
                 event.registration_opens_at,
