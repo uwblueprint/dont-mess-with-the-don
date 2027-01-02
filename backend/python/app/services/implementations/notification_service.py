@@ -1,12 +1,12 @@
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Update, update
+from sqlalchemy import Update, and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -19,13 +19,15 @@ from app.models.enum import (
 )
 from app.models.event import Event
 from app.models.registration import Registration
+from app.models.strike import Strike
 from app.models.user import User
 from app.models.waiver_template import WaiverTemplate
 from app.services.implementations.check_in_service import toronto_now
+from app.services.implementations.strike_service import StrikeService
 from app.services.interfaces.email_service import EmailSendError, IEmailService
 from app.services.interfaces.storage_service import IStorageService
 from app.utilities import email_texts
-from app.utilities.email_texts import EmailText, EventDetails
+from app.utilities.email_texts import EmailText, EventDetails, StrikeDetails
 from app.utilities.shown_status import shown_status
 
 REMINDER_WITHIN = timedelta(hours=48)
@@ -58,7 +60,7 @@ class DueEmail:
 
 
 class NotificationService:
-    """Emails people when their registration changes, and before the event"""
+    """Emails people when their registration or strikes change, and before the event"""
 
     def __init__(
         self, logger: logging.Logger, email_service: IEmailService, storage: IStorageService
@@ -66,6 +68,7 @@ class NotificationService:
         self.logger = logger
         self.email_service = email_service
         self.storage = storage
+        self.strike_service = StrikeService(logger)
 
     async def send_due_emails(self, session: AsyncSession, now: datetime | None = None) -> int:
         """Send whatever is due, and remember what was sent. Returns how many emails went out.
@@ -74,15 +77,21 @@ class NotificationService:
         in case the first try did arrive.
         """
         started_at = now or toronto_now()
-        due_ids = [
-            group_id
+        to_send: list[
+            tuple[Callable[[AsyncSession, UUID, datetime], Awaitable[DueEmail | None]], UUID]
+        ] = [
+            (self._build_email, group_id)
             for group_id, members in (await self._get_groups(session, started_at)).items()
             if _due_email(members, started_at)
         ]
+        to_send += [
+            (self._build_strike_email, strike.id)
+            for strike, *_ in await self._get_due_strikes(session, started_at)
+        ]
         sent = 0
-        for group_id in due_ids:
+        for build, group_or_strike_id in to_send:
             try:
-                due = await self._build_email(session, group_id, now or toronto_now())
+                due = await build(session, group_or_strike_id, now or toronto_now())
                 # Sending can be slow, so don't leave a transaction open meanwhile
                 await session.commit()
                 if due is None:
@@ -96,10 +105,11 @@ class NotificationService:
                     self.logger.warning(f"Email limit reached after {sent} email(s)")
                     break
                 self.logger.error(
-                    f"Couldn't email group {group_id}: {error.status_code} {error.name}"
+                    f"Couldn't email group or strike {group_or_strike_id}: "
+                    f"{error.status_code} {error.name}"
                 )
             except Exception as error:
-                self.logger.error(f"Couldn't email group {group_id}: {error!s}")
+                self.logger.error(f"Couldn't email group or strike {group_or_strike_id}: {error!s}")
                 await session.rollback()
             await asyncio.sleep(PAUSE_BETWEEN_SENDS)
         return sent
@@ -114,7 +124,7 @@ class NotificationService:
                 idempotency_key=due.key,
             )
         except EmailSendError as error:
-            # An earlier run sent it but stopped before saving, and the event changed since
+            # An earlier run sent it but stopped before saving, and the text changed since
             if error.name != "invalid_idempotent_request":
                 raise
 
@@ -185,6 +195,76 @@ class NotificationService:
             mark_sent=update(Registration)
             .where(col(Registration.id).in_(unchanged))
             .values(**marks)
+            .execution_options(synchronize_session=False),
+        )
+
+    async def _get_due_strikes(
+        self, session: AsyncSession, now: datetime, strike_id: UUID | None = None
+    ) -> list[tuple[Strike, Event | None, User]]:
+        """Strikes given or removed since the last email about them, each with who it was for.
+
+        One that was removed before they heard about it isn't due.
+        """
+        statement = (
+            select(Strike, Event, User)
+            .outerjoin(Event, col(Event.id) == col(Strike.event_id))
+            .outerjoin(Registration, col(Registration.id) == col(Strike.registration_id))
+            .join(
+                User, col(User.id) == func.coalesce(col(Registration.user_id), col(Strike.user_id))
+            )
+            .where(
+                Strike.expires_at > now,
+                or_(
+                    and_(col(Strike.revoked_at).is_(None), col(Strike.emailed_active).is_not(True)),
+                    and_(col(Strike.revoked_at).is_not(None), col(Strike.emailed_active).is_(True)),
+                ),
+            )
+            .order_by(col(Strike.created_at), col(Strike.id))
+            .execution_options(populate_existing=True)
+        )
+        if strike_id is not None:
+            statement = statement.where(Strike.id == strike_id)
+        return [
+            (strike, event, person) for strike, event, person in await session.execute(statement)
+        ]
+
+    async def _build_strike_email(
+        self, session: AsyncSession, strike_id: UUID, now: datetime
+    ) -> DueEmail | None:
+        """The strike's email as things are now, or None if nothing is due or there's no address"""
+        strikes = await self._get_due_strikes(session, now, strike_id)
+        if not strikes:
+            return None
+        strike, event, person = strikes[0]
+        account_holder = await session.get_one(User, strike.user_id, populate_existing=True)
+        if account_holder.email is None:
+            return None
+        is_active = strike.revoked_at is None
+        write = email_texts.strike_given if is_active else email_texts.strike_removed
+        # A strike can be given again, so its id alone isn't enough for the key
+        changed_at = strike.updated_at or strike.created_at
+        assert changed_at is not None
+        return DueEmail(
+            to=account_holder.email,
+            text=write(
+                StrikeDetails(
+                    strike,
+                    event,
+                    child=person if person.id != strike.user_id else None,
+                    active_count=await self.strike_service.count_active_strikes(
+                        session, strike.user_id, now
+                    ),
+                )
+            ),
+            key=(
+                f"strike/{strike.id}/{'given' if is_active else 'removed'}/{changed_at.isoformat()}"
+            ),
+            mark_sent=update(Strike)
+            .where(
+                col(Strike.id) == strike.id,
+                col(Strike.emailed_active).is_not_distinct_from(strike.emailed_active),
+            )
+            .values(emailed_active=is_active)
             .execution_options(synchronize_session=False),
         )
 

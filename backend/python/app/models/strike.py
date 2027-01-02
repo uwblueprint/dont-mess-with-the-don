@@ -40,6 +40,9 @@ class Strike(StrikeBase, BaseModel, table=True):
     __table_args__ = (UniqueConstraint("registration_id", name="strikes_registration_id_key"),)
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
+    # Whether the last email said they have this strike, or that it was removed. Empty if they
+    # haven't been emailed
+    emailed_active: bool | None = Field(default=None)
 
 
 class StrikeRead(StrikeBase):
